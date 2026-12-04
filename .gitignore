@@ -1,0 +1,28 @@
+# Python / Backend
+backend/.venv/
+backend/*.db
+.env
+backend/.env
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Java / Desktop
+desktop/target/
+desktop/build/
+desktop/.gradle/
+
+# Kotlin / Mobile
+mobile/build/
+mobile/.gradle/
+mobile/local.properties
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log

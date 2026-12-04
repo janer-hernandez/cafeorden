@@ -1,0 +1,655 @@
+openapi: 3.1.0
+info:
+  title: CaféOrden API
+  version: 1.0.0
+  summary: Contrato REST congelado (MVP) del sistema multiplataforma CaféOrden
+  description: |
+    API RESTful del sistema académico **CaféOrden** para gestión de catálogo de productos y
+    control operativo de pedidos de cafetería.
+
+    ### Reglas de Negocio y Calidad (SQA)
+    - **Alcance MVP**: Sin pagos electrónicos, sin facturación DIAN, sin control de recetas/insumos
+      y sin notificaciones push (seguimiento mediante polling/consulta síncrona).
+    - **Integridad de Precios (RF-03)**: El servidor calcula siempre `precio_unitario`, `subtotal`
+      y `total` a partir del catálogo vigente; nunca confía en cálculos del cliente.
+    - **Máquina de Estados Secuencial (RF-04)**: El único flujo válido de un pedido es:
+      `PENDIENTE` -> `EN_PREPARACION` -> `LISTO` -> `ENTREGADO`.
+      Está prohibido saltar estados, retroceder o modificar un pedido en estado `ENTREGADO`.
+    - **Estándares de Referencia**: ISO/IEC 25010, ISO/IEC/IEEE 29119, IEEE 730 e ISO/IEC/IEEE 29148.
+  contact:
+    name: Equipo de Arquitectura y SQA — CaféOrden
+
+servers:
+  - url: http://localhost:8000
+    description: Entorno local de desarrollo (FastAPI / Uvicorn)
+
+tags:
+  - name: Productos
+    description: Consulta de catálogo y control de disponibilidad operativa (RF-01, RF-02)
+  - name: Pedidos
+    description: Creación, consulta síncrona y gestión de la máquina de estados de pedidos (RF-03, RF-04, RF-05)
+
+paths:
+  /api/v1/productos:
+    get:
+      tags:
+        - Productos
+      operationId: listarProductos
+      summary: Listar productos del catálogo
+      description: |
+        Retorna el listado de productos del catálogo de CaféOrden.
+        Permite filtrar opcionalmente por `categoria` y por estado de disponibilidad (`disponible`).
+        Cubre **RF-01**.
+      parameters:
+        - name: categoria
+          in: query
+          required: false
+          description: Filtra los productos por nombre exacto de categoría (insensible a mayúsculas/minúsculas en el backend).
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 60
+          example: Bebidas Calientes
+        - name: disponible
+          in: query
+          required: false
+          description: Filtra por disponibilidad (`true` = disponibles, `false` = agotados).
+          schema:
+            type: boolean
+          example: true
+      responses:
+        "200":
+          description: Listado de productos recuperado exitosamente.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Producto"
+              examples:
+                catalogoEjemplo:
+                  summary: Catálogo con bebidas y panadería
+                  value:
+                    - id: 1
+                      nombre: Capuchino Clásico
+                      descripcion: Espresso doble con leche vaporizada y espuma cremosa (12 oz).
+                      categoria: Bebidas Calientes
+                      precio_unitario: 8500
+                      disponible: true
+                      imagen_url: https://cdn.cafeorden.local/img/capuchino.jpg
+                      actualizado_en: "2026-12-04T09:00:00Z"
+                    - id: 2
+                      nombre: Croissant de Mantequilla
+                      descripcion: Hojaldre artesanal horneado diariamente.
+                      categoria: Panadería
+                      precio_unitario: 6000
+                      disponible: false
+                      imagen_url: null
+                      actualizado_en: "2026-12-04T09:15:00Z"
+        "422":
+          $ref: "#/components/responses/ValidationErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalServerErrorResponse"
+
+  /api/v1/productos/{id}/disponibilidad:
+    patch:
+      tags:
+        - Productos
+      operationId: actualizarDisponibilidadProducto
+      summary: Actualizar disponibilidad de un producto
+      description: |
+        Actualiza el indicador booleano `disponible` de un producto existente (`true` = disponible, `false` = agotado).
+        Un producto marcado como agotado (`false`) no podrá incluirse en nuevos pedidos.
+        Cubre **RF-02**.
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      requestBody:
+        required: true
+        description: Nuevo estado de disponibilidad del producto.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProductoDisponibilidadUpdate"
+            examples:
+              marcarAgotado:
+                summary: Marcar producto como agotado
+                value:
+                  disponible: false
+              marcarDisponible:
+                summary: Habilitar producto nuevamente
+                value:
+                  disponible: true
+      responses:
+        "200":
+          description: Disponibilidad del producto actualizada correctamente.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Producto"
+              example:
+                id: 1
+                nombre: Capuchino Clásico
+                descripcion: Espresso doble con leche vaporizada y espuma cremosa (12 oz).
+                categoria: Bebidas Calientes
+                precio_unitario: 8500
+                disponible: false
+                imagen_url: https://cdn.cafeorden.local/img/capuchino.jpg
+                actualizado_en: "2026-12-04T09:30:00Z"
+        "404":
+          $ref: "#/components/responses/NotFoundResponse"
+        "422":
+          $ref: "#/components/responses/ValidationErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalServerErrorResponse"
+
+  /api/v1/pedidos:
+    post:
+      tags:
+        - Pedidos
+      operationId: crearPedido
+      summary: Crear un nuevo pedido
+      description: |
+        Registra un nuevo pedido validando estrictamente las reglas de negocio (**RF-03**):
+        1. La lista `items` debe contener al menos 1 elemento (`items.length > 0`).
+        2. Cada ítem debe tener `cantidad > 0`.
+        3. Todos los productos referenciados deben existir y encontrarse en estado `disponible: true`.
+        4. El servidor calcula `precio_unitario`, `subtotal` por ítem y `total` del pedido.
+        5. Se asigna un `codigo` único de seguimiento y estado inicial `PENDIENTE`.
+      requestBody:
+        required: true
+        description: Datos del cliente y detalle de productos solicitados.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PedidoCreate"
+            example:
+              cliente_nombre: Laura Gómez
+              notas: Sin azúcar en el capuchino
+              items:
+                - producto_id: 1
+                  cantidad: 2
+                - producto_id: 3
+                  cantidad: 1
+      responses:
+        "201":
+          description: Pedido creado exitosamente en estado `PENDIENTE`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Pedido"
+              example:
+                id: 101
+                codigo: ORD-0001
+                cliente_nombre: Laura Gómez
+                notas: Sin azúcar en el capuchino
+                estado: PENDIENTE
+                items:
+                  - producto_id: 1
+                    producto_nombre: Capuchino Clásico
+                    precio_unitario: 8500
+                    cantidad: 2
+                    subtotal: 17000
+                  - producto_id: 3
+                    producto_nombre: Torta de Zanahoria
+                    precio_unitario: 9000
+                    cantidad: 1
+                    subtotal: 9000
+                total: 26000
+                creado_en: "2026-12-04T09:35:00Z"
+                actualizado_en: "2026-12-04T09:35:00Z"
+        "400":
+          description: "Error de regla de negocio — producto inexistente o agotado (`disponible: false`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                productoNoEncontrado:
+                  summary: Producto inexistente en el catálogo
+                  value:
+                    code: PRODUCTO_NO_ENCONTRADO
+                    message: Uno o más productos solicitados no existen en el catálogo.
+                    details:
+                      - field: items[0].producto_id
+                        reason: No existe producto con id 999
+                productoAgotado:
+                  summary: Producto agotado (disponible = false)
+                  value:
+                    code: PRODUCTO_NO_DISPONIBLE
+                    message: No se puede crear el pedido porque uno o más productos están agotados.
+                    details:
+                      - field: items[1].producto_id
+                        reason: El producto 'Croissant de Mantequilla' (id=2) no está disponible
+        "422":
+          $ref: "#/components/responses/ValidationErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalServerErrorResponse"
+
+    get:
+      tags:
+        - Pedidos
+      operationId: listarPedidos
+      summary: Consultar pedidos con filtros opcionales
+      description: |
+        Permite consultar pedidos de forma síncrona (polling) filtrando opcionalmente por
+        `estado`, `codigo` único o `id` numérico.
+        Cubre **RF-05**.
+      parameters:
+        - name: estado
+          in: query
+          required: false
+          description: Filtra los pedidos por su estado operativo actual.
+          schema:
+            $ref: "#/components/schemas/EstadoPedido"
+          example: EN_PREPARACION
+        - name: codigo
+          in: query
+          required: false
+          description: Filtra por el código único del pedido (p. ej. `ORD-0001`).
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 32
+          example: ORD-0001
+        - name: id
+          in: query
+          required: false
+          description: Filtra por el identificador numérico único del pedido.
+          schema:
+            type: integer
+            minimum: 1
+          example: 101
+      responses:
+        "200":
+          description: Listado de pedidos que cumplen los criterios de búsqueda.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Pedido"
+              example:
+                - id: 101
+                  codigo: ORD-0001
+                  cliente_nombre: Laura Gómez
+                  notas: Sin azúcar en el capuchino
+                  estado: PENDIENTE
+                  items:
+                    - producto_id: 1
+                      producto_nombre: Capuchino Clásico
+                      precio_unitario: 8500
+                      cantidad: 2
+                      subtotal: 17000
+                  total: 17000
+                  creado_en: "2026-12-04T09:35:00Z"
+                  actualizado_en: "2026-12-04T09:35:00Z"
+        "422":
+          $ref: "#/components/responses/ValidationErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalServerErrorResponse"
+
+  /api/v1/pedidos/{id}/estado:
+    patch:
+      tags:
+        - Pedidos
+      operationId: actualizarEstadoPedido
+      summary: Avanzar estado del pedido (máquina de estados estricta)
+      description: |
+        Actualiza el estado de un pedido validando la máquina de estados estrictamente secuencial (**RF-04**):
+        - `PENDIENTE` -> `EN_PREPARACION`
+        - `EN_PREPARACION` -> `LISTO`
+        - `LISTO` -> `ENTREGADO`
+        - `ENTREGADO` -> Estado terminal (cualquier intento de cambio retorna `400 Bad Request`).
+
+        No se permiten saltos de estado (p. ej. `PENDIENTE` -> `LISTO`), retrocesos ni reasignación al mismo estado.
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      requestBody:
+        required: true
+        description: Siguiente estado válido en la secuencia del pedido.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PedidoEstadoUpdate"
+            example:
+              estado: EN_PREPARACION
+      responses:
+        "200":
+          description: Transición de estado aplicada exitosamente.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Pedido"
+              example:
+                id: 101
+                codigo: ORD-0001
+                cliente_nombre: Laura Gómez
+                notas: Sin azúcar en el capuchino
+                estado: EN_PREPARACION
+                items:
+                  - producto_id: 1
+                    producto_nombre: Capuchino Clásico
+                    precio_unitario: 8500
+                    cantidad: 2
+                    subtotal: 17000
+                total: 17000
+                creado_en: "2026-12-04T09:35:00Z"
+                actualizado_en: "2026-12-04T09:38:00Z"
+        "400":
+          description: Transición de estado inválida o intento de modificar un pedido ya `ENTREGADO`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                saltoEstado:
+                  summary: Intento de saltar un estado
+                  value:
+                    code: TRANSICION_ESTADO_INVALIDA
+                    message: "Transición no permitida: de 'PENDIENTE' solo se puede avanzar a 'EN_PREPARACION'."
+                    details:
+                      - field: estado
+                        reason: "Estado actual 'PENDIENTE', estado solicitado 'LISTO'"
+                pedidoEntregado:
+                  summary: Intento de modificar pedido en estado terminal ENTREGADO
+                  value:
+                    code: PEDIDO_FINALIZADO
+                    message: "No es posible modificar un pedido que ya se encuentra en estado 'ENTREGADO'."
+                    details:
+                      - field: estado
+                        reason: "El estado 'ENTREGADO' es terminal e inmutable"
+        "404":
+          $ref: "#/components/responses/NotFoundResponse"
+        "422":
+          $ref: "#/components/responses/ValidationErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalServerErrorResponse"
+
+components:
+  parameters:
+    ResourceId:
+      name: id
+      in: path
+      required: true
+      description: Identificador numérico único del recurso.
+      schema:
+        type: integer
+        minimum: 1
+      example: 1
+
+  responses:
+    NotFoundResponse:
+      description: El recurso solicitado no existe.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: RECURSO_NO_ENCONTRADO
+            message: El recurso solicitado no fue encontrado.
+            details: []
+
+    ValidationErrorResponse:
+      description: Error de validación de esquema o parámetros de entrada.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: VALIDACION_ENTRADA
+            message: Los datos enviados no cumplen con el contrato de la API.
+            details:
+              - field: items
+                reason: Debe contener al menos 1 ítem
+
+    InternalServerErrorResponse:
+      description: Error interno inesperado del servidor.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: ERROR_INTERNO
+            message: Ocurrió un error interno al procesar la solicitud.
+            details: []
+
+  schemas:
+    EstadoPedido:
+      type: string
+      description: |
+        Estados válidos del ciclo de vida del pedido en orden estrictamente secuencial (RF-04):
+        `PENDIENTE` -> `EN_PREPARACION` -> `LISTO` -> `ENTREGADO`.
+      enum:
+        - PENDIENTE
+        - EN_PREPARACION
+        - LISTO
+        - ENTREGADO
+
+    Producto:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - nombre
+        - descripcion
+        - categoria
+        - precio_unitario
+        - disponible
+        - actualizado_en
+      properties:
+        id:
+          type: integer
+          minimum: 1
+          description: Identificador único del producto.
+        nombre:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Nombre comercial del producto.
+        descripcion:
+          type: string
+          maxLength: 300
+          description: Descripción breve del producto.
+        categoria:
+          type: string
+          minLength: 1
+          maxLength: 60
+          description: Categoría del producto (p. ej. Bebidas Calientes, Bebidas Frías, Panadería).
+        precio_unitario:
+          type: number
+          format: double
+          minimum: 0
+          description: Precio unitario vigente en pesos colombianos (COP).
+        disponible:
+          type: boolean
+          description: Indica si el producto está disponible (`true`) o agotado (`false`).
+        imagen_url:
+          type:
+            - string
+            - "null"
+          format: uri
+          description: URL opcional de la imagen del producto.
+        actualizado_en:
+          type: string
+          format: date-time
+          description: Fecha y hora UTC (ISO 8601) de la última actualización.
+
+    ProductoDisponibilidadUpdate:
+      type: object
+      additionalProperties: false
+      required:
+        - disponible
+      properties:
+        disponible:
+          type: boolean
+          description: Nuevo estado de disponibilidad (`true` = disponible, `false` = agotado).
+
+    PedidoItemCreate:
+      type: object
+      additionalProperties: false
+      required:
+        - producto_id
+        - cantidad
+      properties:
+        producto_id:
+          type: integer
+          minimum: 1
+          description: Identificador del producto del catálogo.
+        cantidad:
+          type: integer
+          minimum: 1
+          description: Cantidad solicitada del producto (estrictamente mayor a 0).
+
+    PedidoCreate:
+      type: object
+      additionalProperties: false
+      required:
+        - cliente_nombre
+        - items
+      properties:
+        cliente_nombre:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Nombre o identificador del cliente que realiza el pedido.
+        notas:
+          type:
+            - string
+            - "null"
+          maxLength: 300
+          description: Observaciones opcionales de preparación.
+        items:
+          type: array
+          minItems: 1
+          description: Lista de ítems del pedido (debe contener al menos un producto).
+          items:
+            $ref: "#/components/schemas/PedidoItemCreate"
+
+    PedidoItem:
+      type: object
+      additionalProperties: false
+      required:
+        - producto_id
+        - producto_nombre
+        - precio_unitario
+        - cantidad
+        - subtotal
+      properties:
+        producto_id:
+          type: integer
+          minimum: 1
+          description: Identificador del producto.
+        producto_nombre:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Nombre del producto capturado al momento de crear el pedido.
+        precio_unitario:
+          type: number
+          format: double
+          minimum: 0
+          description: Precio unitario vigente al momento de crear el pedido (COP).
+        cantidad:
+          type: integer
+          minimum: 1
+          description: Cantidad solicitada del producto.
+        subtotal:
+          type: number
+          format: double
+          minimum: 0
+          description: Subtotal calculado por el servidor (`precio_unitario * cantidad`).
+
+    Pedido:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - codigo
+        - cliente_nombre
+        - estado
+        - items
+        - total
+        - creado_en
+        - actualizado_en
+      properties:
+        id:
+          type: integer
+          minimum: 1
+          description: Identificador numérico único del pedido.
+        codigo:
+          type: string
+          pattern: "^ORD-[0-9]{4,}$"
+          description: Código único legible generado por el servidor para seguimiento del cliente (p. ej. `ORD-0001`).
+        cliente_nombre:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Nombre o identificador del cliente.
+        notas:
+          type:
+            - string
+            - "null"
+          maxLength: 300
+          description: Observaciones opcionales de preparación.
+        estado:
+          $ref: "#/components/schemas/EstadoPedido"
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/PedidoItem"
+        total:
+          type: number
+          format: double
+          minimum: 0
+          description: Valor total del pedido calculado por el servidor (`sum(items.subtotal)`).
+        creado_en:
+          type: string
+          format: date-time
+          description: Fecha y hora UTC (ISO 8601) de creación del pedido.
+        actualizado_en:
+          type: string
+          format: date-time
+          description: Fecha y hora UTC (ISO 8601) de la última transición de estado.
+
+    PedidoEstadoUpdate:
+      type: object
+      additionalProperties: false
+      required:
+        - estado
+      properties:
+        estado:
+          $ref: "#/components/schemas/EstadoPedido"
+
+    ErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+        - field
+        - reason
+      properties:
+        field:
+          type: string
+          description: Campo o parámetro asociado al error.
+        reason:
+          type: string
+          description: Motivo detallado del error.
+
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+          description: Código estable de error de aplicación (p. ej. `TRANSICION_ESTADO_INVALIDA`).
+        message:
+          type: string
+          description: Mensaje legible explicando el error ocurrido.
+        details:
+          type: array
+          description: Detalle granular opcional de errores de validación o dominio.
+          items:
+            $ref: "#/components/schemas/ErrorDetail"

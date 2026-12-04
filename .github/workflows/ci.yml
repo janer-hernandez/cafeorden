@@ -1,0 +1,96 @@
+name: CaféOrden SQA & CI Pipeline (IEEE 730)
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+      - develop
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Python 3.11 · Ruff · Pytest >= 75%)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Instalar dependencias del backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Validar contrato OpenAPI 3.1
+        working-directory: .
+        run: |
+          python -c "import yaml, pathlib; data = yaml.safe_load(pathlib.Path('docs/openapi.yaml').read_text(encoding='utf-8')); assert data['openapi'] == '3.1.0'; assert len(data['paths']) == 4; print('OpenAPI 3.1 OK')"
+
+      - name: Análisis estático PEP 8 (ruff check)
+        run: ruff check .
+
+      - name: Pruebas unitarias, integración y rendimiento (cobertura >= 75%)
+        run: pytest --cov=app --cov-report=term-missing --cov-fail-under=75
+
+  desktop:
+    name: Desktop (Java 17 · Checkstyle · JUnit 5)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      - name: Compilar, ejecutar JUnit 5 y Checkstyle (mvn verify)
+        run: mvn -B verify
+
+  mobile:
+    name: Mobile (Kotlin · ktlint · JUnit)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Configurar Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Análisis estático Kotlin (ktlintCheck)
+        run: gradle ktlintCheck --no-daemon
+
+      - name: Pruebas unitarias JUnit (testDebugUnitTest)
+        run: gradle testDebugUnitTest --no-daemon

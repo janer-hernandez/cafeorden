@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CaféOrden — Catálogo y Seguimiento de Pedidos</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar__inner">
+      <div class="brand">
+        <span class="brand__icon" aria-hidden="true">☕</span>
+        <div>
+          <h1 class="brand__title">CaféOrden</h1>
+          <p class="brand__subtitle">Catálogo Digital &amp; Gestión Operativa de Pedidos</p>
+        </div>
+      </div>
+
+      <div class="topbar__status" aria-live="polite">
+        <span id="connection-dot" class="status-dot status-dot--idle"></span>
+        <span id="connection-label">Conectando con API...</span>
+        <button id="btn-refresh-all" class="btn btn--ghost btn--sm" type="button" title="Actualizar ahora">
+          ↻ Actualizar
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Zona de alertas globales (RNF-02 Tolerancia a fallos) -->
+  <div id="alert-container" class="container alert-container" role="alert" aria-live="assertive"></div>
+
+  <main class="container main-layout">
+    <!-- Columna principal: Catálogo (RF-01) -->
+    <section class="panel panel--catalog" aria-labelledby="catalog-heading">
+      <div class="panel__header">
+        <div>
+          <h2 id="catalog-heading" class="panel__title">Catálogo de Productos</h2>
+          <p class="panel__hint">Selecciona tus productos y confirma tu pedido en hasta 3 pasos.</p>
+        </div>
+        <div class="catalog-controls">
+          <label class="toggle-chip">
+            <input type="checkbox" id="filter-only-available" />
+            <span>Solo disponibles</span>
+          </label>
+        </div>
+      </div>
+
+      <div id="category-pills" class="category-pills" role="tablist" aria-label="Filtrar por categoría">
+        <button class="pill pill--active" data-categoria="" role="tab" aria-selected="true" type="button">
+          Todas
+        </button>
+      </div>
+
+      <div id="catalog-grid" class="catalog-grid" aria-live="polite">
+        <div class="empty-state">Cargando catálogo de productos...</div>
+      </div>
+    </section>
+
+    <!-- Columna lateral: Carrito (RF-03) -->
+    <aside class="panel panel--cart" aria-labelledby="cart-heading">
+      <div class="panel__header">
+        <h2 id="cart-heading" class="panel__title">Tu Pedido</h2>
+        <span id="cart-count-badge" class="badge badge--warm">0 ítems</span>
+      </div>
+
+      <div id="cart-items" class="cart-items">
+        <div class="empty-state empty-state--compact">
+          Agrega productos del catálogo para iniciar tu pedido.
+        </div>
+      </div>
+
+      <div class="cart-summary">
+        <div class="cart-summary__row">
+          <span>Total estimado</span>
+          <strong id="cart-total" class="cart-summary__total">$0</strong>
+        </div>
+      </div>
+
+      <form id="order-form" class="order-form" novalidate>
+        <div class="form-group">
+          <label for="cliente-nombre">Nombre del cliente</label>
+          <input
+            type="text"
+            id="cliente-nombre"
+            name="cliente_nombre"
+            maxlength="100"
+            value="Cliente Mostrador"
+            placeholder="Ej. Laura Gómez"
+            required
+          />
+        </div>
+
+        <div class="form-group">
+          <label for="pedido-notas">Notas de preparación (opcional)</label>
+          <input
+            type="text"
+            id="pedido-notas"
+            name="notas"
+            maxlength="300"
+            placeholder="Ej. Sin azúcar, leche deslactosada"
+          />
+        </div>
+
+        <div class="order-form__actions">
+          <button id="btn-submit-order" class="btn btn--primary btn--full" type="submit" disabled>
+            Confirmar Pedido
+          </button>
+          <button id="btn-clear-cart" class="btn btn--ghost btn--full" type="button" disabled>
+            Vaciar carrito
+          </button>
+        </div>
+      </form>
+
+      <!-- Confirmación de pedido generado -->
+      <section id="order-confirmation" class="order-confirmation hidden" aria-live="polite">
+        <div class="order-confirmation__badge">✓ Pedido registrado</div>
+        <p class="order-confirmation__label">Tu código único de seguimiento es:</p>
+        <div id="confirmed-code" class="order-confirmation__code">ORD-0001</div>
+        <p id="confirmed-details" class="order-confirmation__meta"></p>
+      </section>
+    </aside>
+  </main>
+
+  <!-- Sección Seguimiento y Tablero de Turnos (RF-05) -->
+  <section class="container tracking-section" aria-labelledby="tracking-heading">
+    <div class="panel">
+      <div class="panel__header panel__header--wrap">
+        <div>
+          <h2 id="tracking-heading" class="panel__title">Seguimiento de Pedido &amp; Tablero de Turnos</h2>
+          <p class="panel__hint">
+            Consulta síncrona automática cada <strong id="polling-interval-label">6</strong> segundos.
+            Última actualización: <span id="last-poll-time">--:--:--</span>
+          </p>
+        </div>
+
+        <form id="tracking-form" class="tracking-search" novalidate>
+          <label for="tracking-code-input" class="sr-only">Código de pedido</label>
+          <input
+            type="text"
+            id="tracking-code-input"
+            placeholder="Ingresa tu código (ej. ORD-0001)"
+            maxlength="32"
+            autocomplete="off"
+          />
+          <button type="submit" class="btn btn--secondary">Consultar</button>
+        </form>
+      </div>
+
+      <!-- Resultado individual de búsqueda por código -->
+      <div id="tracked-order-card" class="tracked-order hidden" aria-live="polite"></div>
+
+      <!-- Tablero visual de turnos EN_PREPARACION y LISTO -->
+      <div class="board-grid">
+        <div class="board-column board-column--prep">
+          <div class="board-column__header">
+            <h3>🔥 En Preparación</h3>
+            <span id="count-prep" class="badge badge--prep">0</span>
+          </div>
+          <div id="board-prep" class="board-list">
+            <div class="empty-state empty-state--compact">Sin pedidos en preparación.</div>
+          </div>
+        </div>
+
+        <div class="board-column board-column--ready">
+          <div class="board-column__header">
+            <h3>✅ Listos para Retirar</h3>
+            <span id="count-ready" class="badge badge--ready">0</span>
+          </div>
+          <div id="board-ready" class="board-list">
+            <div class="empty-state empty-state--compact">Sin pedidos listos por ahora.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <div class="container footer__inner">
+      <span>CaféOrden MVP — ISO/IEC 25010 · ISO/IEC/IEEE 29119 · IEEE 730</span>
+      <span>Polling síncrono · Sin pagos electrónicos</span>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
