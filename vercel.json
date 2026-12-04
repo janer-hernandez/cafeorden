@@ -1,18 +1,15 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "version": 2,
+  "functions": {
+    "api/index.py": {
+      "includeFiles": "{backend/**,web/**}"
+    }
+  },
   "rewrites": [
     {
-      "source": "/api/(.*)",
-      "destination": "/api/index"
-    },
-    {
-      "source": "/",
-      "destination": "/web/index.html"
-    },
-    {
       "source": "/(.*)",
-      "destination": "/web/$1"
+      "destination": "/api/index"
     }
   ]
 }

@@ -1,5 +1,6 @@
 """Configuración de motor SQLAlchemy y sesiones de base de datos."""
 
+import os
 from collections.abc import Generator
 
 from sqlalchemy import Engine, create_engine
@@ -15,14 +16,18 @@ class Base(DeclarativeBase):
 
 def build_engine(database_url: str) -> Engine:
     """Construye un motor SQLAlchemy compatible con SQLite, PostgreSQL y Supabase Pooler."""
-    if database_url.startswith("sqlite"):
+    effective_url = database_url
+    if os.getenv("VERCEL") and effective_url == "sqlite:///./cafeorden.db":
+        effective_url = "sqlite:////tmp/cafeorden.db"
+
+    if effective_url.startswith("sqlite"):
         return create_engine(
-            database_url,
+            effective_url,
             connect_args={"check_same_thread": False},
             future=True,
         )
     return create_engine(
-        database_url,
+        effective_url,
         poolclass=NullPool,
         pool_pre_ping=True,
         future=True,
