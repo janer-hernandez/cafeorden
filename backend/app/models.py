@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -23,6 +23,40 @@ class EstadoPedido(StrEnum):
     ENTREGADO = "ENTREGADO"
 
 
+class Rol(StrEnum):
+    """Roles del personal que usa el escritorio (RF-18 de la ERS)."""
+
+    ADMINISTRADOR = "ADMINISTRADOR"
+    OPERATIVO = "OPERATIVO"
+
+
+class Usuario(Base):
+    """Persona autorizada a operar el escritorio (RF-18 de la ERS)."""
+
+    __tablename__ = "usuarios"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    nombre: Mapped[str] = mapped_column(String(50), nullable=False, unique=True)
+    clave_hash: Mapped[str] = mapped_column(String(200), nullable=False)
+    rol: Mapped[str] = mapped_column(String(20), nullable=False)
+    activo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class Sesion(Base):
+    """Sesión abierta; guarda el hash del token y su vencimiento en segundos Unix."""
+
+    __tablename__ = "sesiones"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    usuario_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("usuarios.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    expira_en: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
 class Producto(Base):
     """Entidad de catálogo de productos de cafetería (RF-01, RF-02)."""
 
@@ -34,6 +68,7 @@ class Producto(Base):
     categoria: Mapped[str] = mapped_column(String(60), nullable=False, index=True)
     precio_unitario: Mapped[float] = mapped_column(Float, nullable=False)
     disponible: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    activo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     imagen_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     actualizado_en: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

@@ -70,6 +70,16 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
         return JSONResponse(status_code=exc.status_code, content=payload.model_dump())
 
+    @app.exception_handler(Exception)
+    async def handle_unexpected_error(_request: Request, _exc: Exception) -> JSONResponse:
+        """Oculta el detalle interno al cliente; Starlette lo deja en el registro del servidor."""
+        payload = ErrorResponse(
+            code="ERROR_INTERNO", message="Ocurrió un error en el servidor. Inténtalo de nuevo."
+        )
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, content=payload.model_dump()
+        )
+
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(
         _request: Request,

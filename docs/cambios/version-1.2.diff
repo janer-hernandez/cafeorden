@@ -1,0 +1,789 @@
+--- anterior/.github/workflows/ci.yml
++++ actual/.github/workflows/ci.yml
+@@ -40,7 +40,7 @@
+       - name: Validar contrato OpenAPI 3.1
+         working-directory: .
+         run: |
+-          python -c "import yaml, pathlib; data = yaml.safe_load(pathlib.Path('docs/openapi.yaml').read_text(encoding='utf-8')); assert data['openapi'] == '3.1.0'; assert len(data['paths']) == 10; print('OpenAPI 3.1 OK')"
++          python -c "import yaml, pathlib; data = yaml.safe_load(pathlib.Path('docs/openapi.yaml').read_text(encoding='utf-8')); assert data['openapi'] == '3.1.0'; assert len(data['paths']) == 11; print('OpenAPI 3.1 OK')"
+ 
+       - name: Análisis estático PEP 8 (ruff check)
+         run: ruff check .
+--- anterior/README.md
++++ actual/README.md
+@@ -83,7 +83,7 @@
+ 
+ ```powershell
+ cd desktop
+-mvn verify        # Compila Java 17, ejecuta 66 pruebas JUnit 5 y audita Checkstyle (0 violaciones)
++mvn verify        # Compila Java 17, ejecuta 69 pruebas JUnit 5 y audita Checkstyle (0 violaciones)
+ mvn exec:java     # Abre la consola operativa Swing (pedidos, registro y disponibilidad de productos)
+ ```
+ 
+@@ -117,12 +117,12 @@
+ ## Documentación Formal de Calidad (SQA)
+ 
+ - [CONTEXTO_CALIDAD.md](CONTEXTO_CALIDAD.md) — Especificación de requisitos `RF-01..RF-05` y `RNF-01..RNF-04`.
+-- [docs/openapi.yaml](docs/openapi.yaml) — Contrato REST OpenAPI 3.1.0 (14 operaciones en 10 rutas).
++- [docs/openapi.yaml](docs/openapi.yaml) — Contrato REST OpenAPI 3.1.0 (15 operaciones en 11 rutas).
+ - [docs/qa/01_plan_de_pruebas_iso29119.md](docs/qa/01_plan_de_pruebas_iso29119.md) — Plan maestro de pruebas.
+ - [docs/qa/02_casos_de_prueba.md](docs/qa/02_casos_de_prueba.md) — Casos de prueba ejecutados (`CP-01` a `CP-13`).
+ - [docs/qa/03_matriz_trazabilidad.md](docs/qa/03_matriz_trazabilidad.md) — Matriz bidireccional requisitos ↔ pruebas ↔ defectos.
+ - [docs/qa/04_gestion_defectos_template.md](docs/qa/04_gestion_defectos_template.md) — Plantilla GitHub Issues y severidades.
+ - [docs/qa/05_informe_metricas_iso25010.md](docs/qa/05_informe_metricas_iso25010.md) — Informe real de las 6 métricas ISO/IEC 25010.
+ - [docs/qa/06_aporte_lina_escritorio.md](docs/qa/06_aporte_lina_escritorio.md) — Evidencias de la aplicación de escritorio.
+-- [docs/CONTROL_DE_CAMBIOS.md](docs/CONTROL_DE_CAMBIOS.md) — Qué cambió en la versión 1.1, por archivo y línea.
++- [docs/CONTROL_DE_CAMBIOS.md](docs/CONTROL_DE_CAMBIOS.md) — Qué cambió en las versiones 1.1 y 1.2, por archivo y línea.
+ - [.github/workflows/ci.yml](.github/workflows/ci.yml) — Pipeline automatizado de CI/CD en GitHub Actions.
+--- anterior/backend/app/config.py
++++ actual/backend/app/config.py
+@@ -7,7 +7,7 @@
+     """Parámetros configurables de la aplicación."""
+ 
+     app_name: str = "CaféOrden API"
+-    app_version: str = "1.1.0"
++    app_version: str = "1.2.0"
+     database_url: str = "sqlite:///./cafeorden.db"
+     cors_origins: list[str] = ["*"]
+     seed_on_startup: bool = True
+--- anterior/backend/app/database.py
++++ actual/backend/app/database.py
+@@ -56,13 +56,14 @@
+ 
+ 
+ def _agregar_columna_activo(destino: Engine) -> None:
+-    """Migra bases creadas antes del registro de usuarios; las cuentas existentes siguen activas."""
+-    columnas = {columna["name"] for columna in inspect(destino).get_columns("usuarios")}
+-    if "activo" not in columnas:
+-        with destino.begin() as conexion:
+-            conexion.execute(
+-                text("ALTER TABLE usuarios ADD COLUMN activo BOOLEAN NOT NULL DEFAULT TRUE")
+-            )
++    """Migra bases anteriores: los usuarios y productos que ya existían siguen activos."""
++    for tabla in ("usuarios", "productos"):
++        columnas = {columna["name"] for columna in inspect(destino).get_columns(tabla)}
++        if "activo" not in columnas:
++            with destino.begin() as conexion:
++                conexion.execute(
++                    text(f"ALTER TABLE {tabla} ADD COLUMN activo BOOLEAN NOT NULL DEFAULT TRUE")
++                )
+ 
+ 
+ def get_db() -> Generator[Session, None, None]:
+--- anterior/backend/app/models.py
++++ actual/backend/app/models.py
+@@ -68,6 +68,7 @@
+     categoria: Mapped[str] = mapped_column(String(60), nullable=False, index=True)
+     precio_unitario: Mapped[float] = mapped_column(Float, nullable=False)
+     disponible: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
++    activo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+     imagen_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+     actualizado_en: Mapped[datetime] = mapped_column(
+         DateTime(timezone=True),
+--- anterior/backend/app/routers/productos.py
++++ actual/backend/app/routers/productos.py
+@@ -1,4 +1,4 @@
+-"""Endpoints REST de gestión del catálogo de productos (RF-01, RF-02; RF-05 y RF-06 ERS)."""
++"""Endpoints REST de gestión del catálogo de productos (RF-01, RF-02; RF-05 a RF-07 ERS)."""
+ 
+ from fastapi import APIRouter, Depends, Path, Query, status
+ from sqlalchemy.orm import Session
+@@ -6,12 +6,13 @@
+ from app import services
+ from app.database import get_db
+ from app.schemas import (
++    ProductoActivoUpdate,
+     ProductoCreate,
+     ProductoDisponibilidadUpdate,
+     ProductoOut,
+     ProductoUpdate,
+ )
+-from app.seguridad import solo_administrador
++from app.seguridad import permiso_ver_inactivos, solo_administrador
+ 
+ router = APIRouter(prefix="/api/v1/productos", tags=["Productos"])
+ 
+@@ -20,10 +21,13 @@
+ def listar_productos(
+     categoria: str | None = Query(default=None, min_length=1, max_length=60),
+     disponible: bool | None = Query(default=None),
++    incluir_inactivos: bool = Depends(permiso_ver_inactivos),
+     db: Session = Depends(get_db),
+ ) -> list[ProductoOut]:
+     """Retorna los productos del catálogo aplicando filtros opcionales."""
+-    productos = services.listar_productos(db, categoria=categoria, disponible=disponible)
++    productos = services.listar_productos(
++        db, categoria=categoria, disponible=disponible, incluir_inactivos=incluir_inactivos
++    )
+     return [ProductoOut.model_validate(prod) for prod in productos]
+ 
+ 
+@@ -86,3 +90,18 @@
+         disponible=payload.disponible,
+     )
+     return ProductoOut.model_validate(producto)
++
++
++@router.patch(
++    "/{id}/activo",
++    response_model=ProductoOut,
++    summary="Desactivar o reactivar un producto",
++    dependencies=[Depends(solo_administrador)],
++)
++def cambiar_activo(
++    payload: ProductoActivoUpdate,
++    id: int = Path(..., ge=1),
++    db: Session = Depends(get_db),
++) -> ProductoOut:
++    """Un producto desactivado desaparece del catálogo y no se puede pedir."""
++    return ProductoOut.model_validate(services.cambiar_activo_producto(db, id, payload.activo))
+--- anterior/backend/app/schemas.py
++++ actual/backend/app/schemas.py
+@@ -83,6 +83,7 @@
+     categoria: str
+     precio_unitario: float
+     disponible: bool
++    activo: bool
+     imagen_url: str | None = None
+     actualizado_en: datetime
+ 
+@@ -110,6 +111,14 @@
+     model_config = ConfigDict(extra="forbid")
+ 
+     disponible: bool
++
++
++class ProductoActivoUpdate(BaseModel):
++    """Payload para desactivar o reactivar un producto (RF-07 de la ERS)."""
++
++    model_config = ConfigDict(extra="forbid")
++
++    activo: bool
+ 
+ 
+ class PedidoItemCreate(BaseModel):
+--- anterior/backend/app/seguridad.py
++++ actual/backend/app/seguridad.py
+@@ -7,7 +7,7 @@
+ from collections.abc import Callable
+ from threading import Lock
+ 
+-from fastapi import Depends, status
++from fastapi import Depends, Query, status
+ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+ from sqlalchemy import delete, select
+ from sqlalchemy.orm import Session
+@@ -171,3 +171,16 @@
+ 
+ solo_administrador = _requiere_rol(Rol.ADMINISTRADOR)
+ solo_operativo = _requiere_rol(Rol.OPERATIVO)
++
++
++def permiso_ver_inactivos(
++    incluir_inactivos: bool = Query(
++        default=False, description="Incluye productos desactivados; exige rol administrador."
++    ),
++    credenciales: HTTPAuthorizationCredentials | None = Depends(_bearer),
++    db: Session = Depends(get_db),
++) -> bool:
++    """El catálogo es público, pero los productos desactivados solo los ve un administrador."""
++    if incluir_inactivos:
++        solo_administrador(usuario_actual(token_actual(credenciales), db))
++    return incluir_inactivos
+--- anterior/backend/app/services.py
++++ actual/backend/app/services.py
+@@ -60,9 +60,12 @@
+     db: Session,
+     categoria: str | None = None,
+     disponible: bool | None = None,
++    incluir_inactivos: bool = False,
+ ) -> list[Producto]:
+     """Lista productos del catálogo con filtros opcionales (RF-01)."""
+     stmt = select(Producto).order_by(Producto.id.asc())
++    if not incluir_inactivos:
++        stmt = stmt.where(Producto.activo.is_(True))
+     if categoria is not None:
+         categoria_limpia = categoria.strip()
+         if categoria_limpia:
+@@ -135,7 +138,7 @@
+         code="PRODUCTO_CON_PEDIDOS",
+         message=(
+             f"'{nombre}' aparece en pedidos registrados y no se puede eliminar. "
+-            "Márcalo como agotado para dejar de venderlo."
++            "Desactívalo para retirarlo del catálogo sin perder el historial."
+         ),
+     )
+ 
+@@ -169,6 +172,15 @@
+     return producto
+ 
+ 
++def cambiar_activo_producto(db: Session, producto_id: int, activo: bool) -> Producto:
++    """Retira un producto del catálogo o lo devuelve, sin borrar su historial (RF-07 de la ERS)."""
++    producto = _obtener_producto(db, producto_id)
++    producto.activo = activo
++    db.commit()
++    db.refresh(producto)
++    return producto
++
++
+ def crear_pedido(db: Session, payload: PedidoCreate) -> Pedido:
+     """Crea un nuevo pedido validando catálogo, disponibilidad y cálculos (RF-03)."""
+     if not payload.items:
+@@ -210,7 +222,7 @@
+             )
+             continue
+ 
+-        if not producto.disponible:
++        if not (producto.activo and producto.disponible):
+             errores_agotados.append(
+                 ErrorDetail(
+                     field=f"items[{idx}].producto_id",
+--- anterior/backend/pyproject.toml
++++ actual/backend/pyproject.toml
+@@ -1,6 +1,6 @@
+ [project]
+ name = "cafeorden-backend"
+-version = "1.1.0"
++version = "1.2.0"
+ description = "Backend Core REST API para CaféOrden (FastAPI + SQLAlchemy + Pydantic v2)"
+ requires-python = ">=3.11"
+ dependencies = [
+--- anterior/backend/tests/test_auth.py
++++ actual/backend/tests/test_auth.py
+@@ -19,6 +19,8 @@
+ RUTAS = [
+     ("POST", "/api/v1/productos", PRODUCTO, "ADMINISTRADOR", 201),
+     ("PATCH", "/api/v1/productos/1/disponibilidad", {"disponible": False}, "ADMINISTRADOR", 200),
++    ("PATCH", "/api/v1/productos/1/activo", {"activo": False}, "ADMINISTRADOR", 200),
++    ("GET", "/api/v1/productos?incluir_inactivos=true", None, "ADMINISTRADOR", 200),
+     ("PUT", "/api/v1/productos/1", PRODUCTO, "ADMINISTRADOR", 200),
+     ("DELETE", "/api/v1/productos/2", None, "ADMINISTRADOR", 204),
+     ("GET", "/api/v1/usuarios", None, "ADMINISTRADOR", 200),
+--- anterior/backend/tests/test_productos.py
++++ actual/backend/tests/test_productos.py
+@@ -199,3 +199,26 @@
+     client.post("/api/v1/productos", json={**PRODUCTO_NUEVO, "nombre": nombre})
+     client.get("/api/v1/productos", params={"categoria": "' OR '1'='1"})
+     assert nombre in [p["nombre"] for p in client.get("/api/v1/productos").json()]
++
++
++def test_ers_rf07_desactivar_retira_del_catalogo_y_conserva_historial(client: TestClient) -> None:
++    """RF-07 y RN-01 (ERS): no se ve ni se puede pedir, pero el pedido anterior sigue completo."""
++    pedido = {"cliente_nombre": "Ana", "items": [{"producto_id": 3, "cantidad": 1}]}
++    anterior = client.post("/api/v1/pedidos", json=pedido).json()
++
++    resp = client.patch("/api/v1/productos/3/activo", json={"activo": False})
++    assert (resp.json()["activo"], resp.json()["disponible"]) == (False, True)
++
++    assert 3 not in [p["id"] for p in client.get("/api/v1/productos").json()]
++    assert client.post("/api/v1/pedidos", json=pedido).json()["code"] == "PRODUCTO_NO_DISPONIBLE"
++    assert client.get("/api/v1/pedidos", params={"id": anterior["id"]}).json() == [anterior]
++
++
++def test_ers_rf07_reactivar_devuelve_el_producto_como_estaba(client: TestClient) -> None:
++    """Desactivar y agotar son independientes: al reactivar conserva su disponibilidad."""
++    client.patch("/api/v1/productos/3/disponibilidad", json={"disponible": False})
++    client.patch("/api/v1/productos/3/activo", json={"activo": False})
++    client.patch("/api/v1/productos/3/activo", json={"activo": True})
++    producto = next(p for p in client.get("/api/v1/productos").json() if p["id"] == 3)
++    assert (producto["activo"], producto["disponible"]) == (True, False)
++    assert client.patch("/api/v1/productos/999/activo", json={"activo": True}).status_code == 404
+--- anterior/backend/tests/test_usuarios.py
++++ actual/backend/tests/test_usuarios.py
+@@ -11,7 +11,7 @@
+ from app import usuarios
+ from app.database import build_engine, init_db
+ from app.exceptions import DomainError
+-from app.models import Rol, Usuario
++from app.models import Producto, Rol, Usuario
+ 
+ CLAVE = "clave-solo-para-pruebas"
+ REGISTRO = "/api/v1/auth/registro"
+@@ -140,8 +140,8 @@
+         usuarios.cambiar_clave(db_session, "ana", "corta")
+ 
+ 
+-def test_migracion_conserva_cuentas_anteriores(tmp_path: Path) -> None:
+-    """Una base sin la columna `activo` se actualiza sin perder ni bloquear usuarios."""
++def test_migracion_conserva_datos_anteriores(tmp_path: Path) -> None:
++    """Una base sin las columnas `activo` se actualiza sin perder usuarios ni productos."""
+     archivo = tmp_path / "anterior.db"
+     with sqlite3.connect(archivo) as conexion:
+         conexion.execute(
+@@ -149,6 +149,16 @@
+             " clave_hash VARCHAR(200) NOT NULL, rol VARCHAR(20) NOT NULL)"
+         )
+         conexion.execute("INSERT INTO usuarios VALUES (1, 'lina', 'x$y', 'ADMINISTRADOR')")
++        conexion.execute(
++            "CREATE TABLE productos (id INTEGER PRIMARY KEY, nombre VARCHAR(100) NOT NULL UNIQUE,"
++            " descripcion VARCHAR(300) NOT NULL, categoria VARCHAR(60) NOT NULL,"
++            " precio_unitario FLOAT NOT NULL, disponible BOOLEAN NOT NULL,"
++            " imagen_url VARCHAR(500), actualizado_en DATETIME NOT NULL)"
++        )
++        conexion.execute(
++            "INSERT INTO productos VALUES (1, 'Tinto', '', 'Calientes', 2000, 0, NULL,"
++            " '2026-12-01 10:00:00')"
++        )
+ 
+     motor = build_engine(f"sqlite:///{archivo}")
+     init_db(motor)
+@@ -157,4 +167,6 @@
+     with Session(motor) as db:
+         lina = db.scalars(select(Usuario)).one()
+         assert (lina.nombre, lina.activo) == ("lina", True)
++        tinto = db.scalars(select(Producto)).one()
++        assert (tinto.nombre, tinto.activo, tinto.disponible) == ("Tinto", True, False)
+     motor.dispose()
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/model/Producto.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/model/Producto.java
+@@ -15,6 +15,7 @@
+     private double precioUnitario;
+ 
+     private boolean disponible;
++    private boolean activo = true;
+ 
+     @SerializedName("imagen_url")
+     private String imagenUrl;
+@@ -81,6 +82,14 @@
+         this.disponible = disponible;
+     }
+ 
++    public boolean isActivo() {
++        return activo;
++    }
++
++    public void setActivo(boolean activo) {
++        this.activo = activo;
++    }
++
+     public String getImagenUrl() {
+         return imagenUrl;
+     }
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/service/CafeOrdenApiClient.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/service/CafeOrdenApiClient.java
+@@ -116,13 +116,13 @@
+     }
+ 
+     /**
+-     * Lista todos los productos del catálogo (RF-01).
++     * Lista todos los productos, también los desactivados; exige rol administrador.
+      *
+      * @return lista de productos
+      * @throws ApiException ante error HTTP o de red
+      */
+     public List<Producto> listarProductos() throws ApiException {
+-        HttpRequest request = nuevaSolicitud("/api/v1/productos")
++        HttpRequest request = nuevaSolicitud("/api/v1/productos?incluir_inactivos=true")
+                 .GET()
+                 .build();
+ 
+@@ -207,6 +207,21 @@
+      */
+     public void eliminarUsuario(int usuarioId) throws ApiException {
+         execute(nuevaSolicitud("/api/v1/usuarios/" + usuarioId).DELETE().build());
++    }
++
++    /**
++     * Retira un producto del catálogo o lo devuelve, sin perder su historial (RF-07 de la ERS).
++     *
++     * @param productoId identificador del producto
++     * @param activo false para desactivarlo
++     * @return producto actualizado
++     * @throws ApiException ante error HTTP o de red
++     */
++    public Producto cambiarActivo(int productoId, boolean activo) throws ApiException {
++        HttpRequest request = nuevaSolicitud("/api/v1/productos/" + productoId + "/activo")
++                .method("PATCH", HttpRequest.BodyPublishers.ofString(gson.toJson(Map.of("activo", activo))))
++                .build();
++        return gson.fromJson(execute(request).body(), Producto.class);
+     }
+ 
+     /**
+--- /dev/null
++++ actual/desktop/src/main/java/com/cafeorden/desktop/ui/DetallePedidoDialog.java
+@@ -0,0 +1,121 @@
++package com.cafeorden.desktop.ui;
++
++import com.cafeorden.desktop.model.Pedido;
++import com.cafeorden.desktop.model.PedidoItem;
++import java.awt.BorderLayout;
++import java.awt.Dialog;
++import java.awt.Dimension;
++import java.awt.FlowLayout;
++import java.awt.Font;
++import java.awt.Window;
++import java.awt.event.KeyEvent;
++import java.text.NumberFormat;
++import java.time.LocalDateTime;
++import java.time.OffsetDateTime;
++import java.time.ZoneId;
++import java.time.ZoneOffset;
++import java.time.format.DateTimeFormatter;
++import java.time.temporal.TemporalAccessor;
++import java.util.List;
++import java.util.Locale;
++import javax.swing.JButton;
++import javax.swing.JComponent;
++import javax.swing.JDialog;
++import javax.swing.JPanel;
++import javax.swing.JScrollPane;
++import javax.swing.JTable;
++import javax.swing.JTextArea;
++import javax.swing.KeyStroke;
++import javax.swing.table.DefaultTableModel;
++
++/**
++ * Muestra productos, cantidades y total de un pedido (RF-15 de la ERS); solo lectura.
++ */
++final class DetallePedidoDialog {
++    private static final DateTimeFormatter FECHA = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
++
++    private DetallePedidoDialog() {
++    }
++
++    static void mostrar(Window padre, Pedido pedido) {
++        JDialog dialogo = new JDialog(padre, "CaféOrden", Dialog.ModalityType.APPLICATION_MODAL);
++        JButton cerrar = Boton.principal("Cerrar");
++        cerrar.addActionListener(e -> dialogo.dispose());
++        dialogo.getRootPane().setDefaultButton(cerrar);
++        dialogo.getRootPane().registerKeyboardAction(
++                e -> dialogo.dispose(),
++                KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
++                JComponent.WHEN_IN_FOCUSED_WINDOW);
++
++        JPanel contenido = new JPanel(new BorderLayout());
++        contenido.add(Estilo.encabezado("Pedido " + pedido.getCodigo()), BorderLayout.NORTH);
++        contenido.add(crearDetalle(pedido, cerrar), BorderLayout.CENTER);
++        dialogo.setContentPane(contenido);
++        dialogo.pack();
++        dialogo.setLocationRelativeTo(padre);
++        dialogo.setVisible(true);
++    }
++
++    private static JPanel crearDetalle(Pedido pedido, JButton cerrar) {
++        NumberFormat pesos = NumberFormat.getCurrencyInstance(new Locale("es", "CO"));
++        JPanel columna = Estilo.columna();
++        // Un área de texto nunca interpreta HTML, y el cliente y las notas vienen de la web.
++        JTextArea datos = new JTextArea(resumen(pedido), 0, 44);
++        datos.setFont(Estilo.fuente(Font.PLAIN, 14));
++        datos.setLineWrap(true);
++        datos.setWrapStyleWord(true);
++        datos.setEditable(false);
++        datos.setFocusable(false);
++        Estilo.agregar(columna, datos, 8);
++
++        JScrollPane tabla = Estilo.tabla(crearTabla(pedido.getItems(), pesos));
++        tabla.setPreferredSize(new Dimension(560, 200));
++        Estilo.agregar(columna, tabla, 14);
++        Estilo.agregar(columna, Estilo.titulo("Total: " + pesos.format(pedido.getTotal())), 14);
++
++        JPanel botones = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
++        botones.add(cerrar);
++        Estilo.agregar(columna, botones, 10);
++        return columna;
++    }
++
++    private static JTable crearTabla(List<PedidoItem> items, NumberFormat pesos) {
++        DefaultTableModel modelo = new DefaultTableModel(
++                new String[] {"Cant.", "Producto", "Precio", "Subtotal"}, 0) {
++            @Override
++            public boolean isCellEditable(int fila, int columna) {
++                return false;
++            }
++        };
++        for (PedidoItem item : items) {
++            modelo.addRow(new Object[] {
++                item.getCantidad(),
++                item.getProductoNombre(),
++                pesos.format(item.getPrecioUnitario()),
++                pesos.format(item.getSubtotal())});
++        }
++        JTable tabla = new JTable(modelo);
++        tabla.getColumn("Producto").setPreferredWidth(220);
++        tabla.setFocusable(false);
++        return tabla;
++    }
++
++    static String resumen(Pedido pedido) {
++        String notas = pedido.getNotas() == null || pedido.getNotas().isBlank()
++                ? "Sin notas" : pedido.getNotas();
++        return "Cliente: " + pedido.getClienteNombre()
++                + "\nEstado: " + pedido.getEstado().getEtiqueta()
++                + "\nCreado: " + fechaLocal(pedido.getCreadoEn(), ZoneId.systemDefault())
++                + "\nNotas: " + notas;
++    }
++
++    /** SQLite entrega la hora en UTC sin indicarlo; PostgreSQL incluye la diferencia horaria. */
++    static String fechaLocal(String fecha, ZoneId zona) {
++        TemporalAccessor momento = DateTimeFormatter.ISO_DATE_TIME.parseBest(
++                fecha, OffsetDateTime::from, LocalDateTime::from);
++        OffsetDateTime conZona = momento instanceof LocalDateTime sinZona
++                ? sinZona.atOffset(ZoneOffset.UTC)
++                : (OffsetDateTime) momento;
++        return conZona.atZoneSameInstant(zona).format(FECHA);
++    }
++}
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/ui/MensajesError.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/ui/MensajesError.java
+@@ -29,7 +29,8 @@
+     /** Muestra el error, salvo que la ventana ya se haya cerrado, por ejemplo al vencer la sesión. */
+     static void mostrar(Component padre, Exception ex, String titulo) {
+         if (padre.isDisplayable()) {
+-            JOptionPane.showMessageDialog(padre, extraer(ex), titulo, JOptionPane.ERROR_MESSAGE);
++            String mensaje = extraer(ex).replace(". ", ".\n");
++            JOptionPane.showMessageDialog(padre, mensaje, titulo, JOptionPane.ERROR_MESSAGE);
+         }
+     }
+ }
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/ui/PedidosPanel.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/ui/PedidosPanel.java
+@@ -20,6 +20,7 @@
+ import javax.swing.JPanel;
+ import javax.swing.JTable;
+ import javax.swing.ListSelectionModel;
++import javax.swing.SwingUtilities;
+ import javax.swing.SwingWorker;
+ import javax.swing.table.DefaultTableModel;
+ 
+@@ -39,6 +40,7 @@
+     private final JTable table;
+     private final JComboBox<String> filtroEstado;
+     private final JButton btnAvanzar;
++    private final JButton btnDetalle;
+     private final JButton btnRefrescar;
+     private final NumberFormat currencyFormat = NumberFormat.getCurrencyInstance(new Locale("es", "CO"));
+ 
+@@ -72,6 +74,12 @@
+         btnAvanzar.setEnabled(false);
+         btnAvanzar.addActionListener(e -> avanzarSeleccionado());
+         toolbar.add(btnAvanzar);
++
++        btnDetalle = Boton.secundario("Ver detalle");
++        btnDetalle.setEnabled(false);
++        btnDetalle.addActionListener(e -> obtenerPedidoSeleccionado().ifPresent(pedido ->
++                DetallePedidoDialog.mostrar(SwingUtilities.getWindowAncestor(this), pedido)));
++        toolbar.add(btnDetalle);
+ 
+         add(toolbar, BorderLayout.NORTH);
+ 
+@@ -186,6 +194,7 @@
+ 
+     private void actualizarBotonAvance() {
+         Optional<Pedido> optPedido = obtenerPedidoSeleccionado();
++        btnDetalle.setEnabled(optPedido.isPresent());
+         if (optPedido.isEmpty()) {
+             btnAvanzar.setEnabled(false);
+             btnAvanzar.setText("Avanzar Estado");
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/ui/ProductosPanel.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/ui/ProductosPanel.java
+@@ -20,8 +20,7 @@
+ import javax.swing.table.DefaultTableModel;
+ 
+ /**
+- * Panel para registrar, editar, eliminar (RF-05 y RF-06 de la ERS) y cambiar la
+- * disponibilidad (RF-02) de los productos.
++ * Panel para registrar, editar, desactivar (RF-05 a RF-07 de la ERS), agotar y eliminar productos.
+  */
+ public class ProductosPanel extends JPanel {
+     private static final String[] COLUMNAS = {
+@@ -34,6 +33,7 @@
+     private final JTable table;
+     private final JButton btnEditar;
+     private final JButton btnToggle;
++    private final JButton btnActivo;
+     private final JButton btnEliminar;
+     private final NumberFormat currencyFormat = NumberFormat.getCurrencyInstance(new Locale("es", "CO"));
+ 
+@@ -62,6 +62,10 @@
+         btnToggle = Boton.secundario("Alternar Disponibilidad");
+         btnToggle.addActionListener(e -> alternarDisponibilidadSeleccionado());
+         toolbar.add(btnToggle);
++
++        btnActivo = Boton.secundario("Desactivar");
++        btnActivo.addActionListener(e -> obtenerProductoSeleccionado().ifPresent(this::cambiarActivo));
++        toolbar.add(btnActivo);
+ 
+         btnEliminar = Boton.secundario("Eliminar");
+         btnEliminar.addActionListener(e -> obtenerProductoSeleccionado().ifPresent(this::eliminarProducto));
+@@ -141,7 +145,7 @@
+                 p.getNombre(),
+                 p.getCategoria(),
+                 currencyFormat.format(p.getPrecioUnitario()),
+-                p.isDisponible() ? "Disponible" : "Agotado"
++                estado(p)
+             });
+             if (p.getId() == selectedId) {
+                 rowToSelect = i;
+@@ -153,6 +157,13 @@
+             table.scrollRectToVisible(table.getCellRect(rowToSelect, 0, true));
+         }
+         actualizarBotones();
++    }
++
++    private static String estado(Producto producto) {
++        if (!producto.isActivo()) {
++            return "Desactivado";
++        }
++        return producto.isDisponible() ? "Disponible" : "Agotado";
+     }
+ 
+     private Optional<Producto> obtenerProductoSeleccionado() {
+@@ -167,6 +178,8 @@
+         Optional<Producto> opt = obtenerProductoSeleccionado();
+         btnEditar.setEnabled(opt.isPresent());
+         btnEliminar.setEnabled(opt.isPresent());
++        btnActivo.setEnabled(opt.isPresent());
++        btnActivo.setText(opt.map(Producto::isActivo).orElse(true) ? "Desactivar" : "Activar");
+         if (opt.isEmpty()) {
+             btnToggle.setEnabled(false);
+             btnToggle.setText("Alternar Disponibilidad");
+@@ -201,6 +214,17 @@
+         }
+     }
+ 
++    private void cambiarActivo(Producto producto) {
++        Tarea.ejecutar(
++                () -> apiClient.cambiarActivo(producto.getId(), !producto.isActivo()),
++                actualizado -> {
++                    statusUpdater.accept("Producto '" + actualizado.getNombre() + "' "
++                            + (actualizado.isActivo() ? "activado" : "desactivado"));
++                    refrescarAsync(true);
++                },
++                ex -> MensajesError.mostrar(this, ex, "No se pudo cambiar el producto"));
++    }
++
+     private void eliminarProducto(Producto producto) {
+         String pregunta = "¿Eliminar '" + producto.getNombre() + "' del catálogo? No se puede deshacer.";
+         if (!MensajesError.confirmar(this, pregunta, "Eliminar")) {
+--- anterior/desktop/src/test/java/com/cafeorden/desktop/CafeOrdenApiClientTest.java
++++ actual/desktop/src/test/java/com/cafeorden/desktop/CafeOrdenApiClientTest.java
+@@ -112,11 +112,13 @@
+ 
+         client.editarProducto(7, new ProductoNuevo("Croissant", "", "Panadería", new BigDecimal("6500"), null));
+         client.eliminarProducto(7);
++        client.cambiarActivo(7, false);
+ 
+         assertEquals(List.of(
+                 "PUT {\"nombre\":\"Croissant\",\"descripcion\":\"\",\"categoria\":\"Panadería\","
+                         + "\"precio_unitario\":6500}",
+-                "DELETE "), solicitudes);
++                "DELETE ",
++                "PATCH {\"activo\":false}"), solicitudes);
+     }
+ 
+     @Test
+--- /dev/null
++++ actual/desktop/src/test/java/com/cafeorden/desktop/ui/DetallePedidoDialogTest.java
+@@ -0,0 +1,20 @@
++package com.cafeorden.desktop.ui;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import java.time.ZoneId;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.ValueSource;
++
++/**
++ * La hora del pedido se muestra en la zona del equipo (RF-15 de la ERS).
++ */
++class DetallePedidoDialogTest {
++    @ParameterizedTest
++    @ValueSource(strings = {
++        "2026-12-30T01:30:00.123456", "2026-12-30T01:30:00Z", "2026-12-29T20:30:00-05:00"
++    })
++    void debeConvertirDeUtcAHoraLocal(String utc) {
++        assertEquals("29/12/2026 20:30", DetallePedidoDialog.fechaLocal(utc, ZoneId.of("America/Bogota")));
++    }
++}
+--- anterior/docs/openapi.yaml
++++ actual/docs/openapi.yaml
+@@ -1,7 +1,7 @@
+ openapi: 3.1.0
+ info:
+   title: CaféOrden API
+-  version: 1.1.0
++  version: 1.2.0
+   summary: Contrato REST congelado (MVP) del sistema multiplataforma CaféOrden
+   description: |
+     API RESTful del sistema académico **CaféOrden** para gestión de catálogo de productos y
+@@ -144,6 +144,13 @@
+           schema:
+             type: boolean
+           example: true
++        - name: incluir_inactivos
++          in: query
++          required: false
++          description: Incluye los productos desactivados. Con `true` exige un token de ADMINISTRADOR (401 o 403).
++          schema:
++            type: boolean
++            default: false
+       responses:
+         "200":
+           description: Listado de productos recuperado exitosamente.
+@@ -287,6 +294,47 @@
+           $ref: "#/components/responses/ForbiddenResponse"
+         "404":
+           $ref: "#/components/responses/NotFoundResponse"
++
++  /api/v1/productos/{id}/activo:
++    patch:
++      tags:
++        - Productos
++      operationId: cambiarActivoProducto
++      summary: Desactivar o reactivar un producto
++      description: |
++        Cubre **RF-07 de la ERS**. Un producto desactivado no aparece en el catálogo ni se puede pedir (RN-01),
++        pero conserva su historial. Es independiente de la disponibilidad.
++      parameters:
++        - $ref: "#/components/parameters/ResourceId"
++      requestBody:
++        required: true
++        content:
++          application/json:
++            schema:
++              type: object
++              additionalProperties: false
++              required: [activo]
++              properties:
++                activo:
++                  type: boolean
++      security:
++        - bearerAuth: []
++      x-rol-requerido: ADMINISTRADOR
++      responses:
++        "200":
++          description: Producto actualizado.
++          content:
++            application/json:
++              schema:
++                $ref: "#/components/schemas/Producto"
++        "401":
++          $ref: "#/components/responses/UnauthorizedResponse"
++        "403":
++          $ref: "#/components/responses/ForbiddenResponse"
++        "404":
++          $ref: "#/components/responses/NotFoundResponse"
++        "422":
++          $ref: "#/components/responses/ValidationErrorResponse"
+ 
+   /api/v1/productos/{id}/disponibilidad:
+     patch:
+@@ -804,6 +852,7 @@
+         - categoria
+         - precio_unitario
+         - disponible
++        - activo
+         - actualizado_en
+       properties:
+         id:
+@@ -832,6 +881,9 @@
+         disponible:
+           type: boolean
+           description: Indica si el producto está disponible (`true`) o agotado (`false`).
++        activo:
++          type: boolean
++          description: Falso si un administrador lo retiró del catálogo.
+         imagen_url:
+           type:
+             - string

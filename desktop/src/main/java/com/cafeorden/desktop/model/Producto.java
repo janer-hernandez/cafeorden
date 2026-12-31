@@ -15,6 +15,7 @@ public class Producto {
     private double precioUnitario;
 
     private boolean disponible;
+    private boolean activo = true;
 
     @SerializedName("imagen_url")
     private String imagenUrl;
@@ -79,6 +80,14 @@ public class Producto {
 
     public void setDisponible(boolean disponible) {
         this.disponible = disponible;
+    }
+
+    public boolean isActivo() {
+        return activo;
+    }
+
+    public void setActivo(boolean activo) {
+        this.activo = activo;
     }
 
     public String getImagenUrl() {

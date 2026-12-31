@@ -1,0 +1,143 @@
+@startuml
+title Diagrama de clases - escritorio, según el código Java/Swing
+skinparam classAttributeIconSize 0
+hide empty members
+package ui {
+ class Estilo <<utilidad>>
+ class Campo
+ class Boton
+ enum Icono
+ class UsuariosPanel
+ abstract class "FormularioDialog<T>" as FormularioDialog {
+  ~mostrar(padre) : T
+  #{abstract} prepararEnvio() : Callable<T>
+ }
+ class RegistroDialog
+ class DetallePedidoDialog
+ class Tarea <<utilidad>>
+ class PestanasUI
+ class LoginWindow {
+  -entrar()
+ }
+ class MainWindow {
+  -configurarPestanas(sesion)
+ }
+ class PedidosPanel { 
+  +refrescarAsync(silencioso)
+  -avanzarSeleccionado()
+ }
+ class ProductosPanel {
+  +refrescarAsync(silencioso)
+  -registrarProducto()
+  -editarProducto(producto)
+  -cambiarActivo(producto)
+  -eliminarProducto(producto)
+  -alternarDisponibilidadSeleccionado()
+ }
+ class ProductoDialog
+ class MensajesError <<utilidad>> { 
+  ~{static} extraer(ex) : String
+ }
+}
+package service {
+ class SessionService {
+  +iniciarSesion(usuario, clave) : Sesion
+  +registrar(usuario, clave, repeticion)
+  +crearUsuario(usuario, clave, repeticion, rol) : Usuario
+  +cerrarSesion()
+ }
+ class PermissionPolicy <<utilidad>> {
+  +{static} puedeGestionarProductos(rol) : boolean
+  +{static} puedeGestionarPedidos(rol) : boolean
+  +{static} puedeGestionarUsuarios(rol) : boolean
+ }
+ class CafeOrdenApiClient {
+  +listarProductos() : List<Producto>
+  +crearProducto(ProductoNuevo) : Producto
+  +editarProducto(id, datos) : Producto
+  +cambiarActivo(id, activo) : Producto
+  +eliminarProducto(id)
+  +actualizarDisponibilidad(id, disponible) : Producto
+  +listarUsuarios() : List<Usuario>
+  +actualizarUsuario(id, rol, activo) : Usuario
+  +eliminarUsuario(id)
+  +listarPedidos(estado) : List<Pedido>
+  +actualizarEstadoPedido(id, actual, nuevo) : Pedido
+ }
+ class EstadoPedidoService { 
+  +validarTransicion(actual, destino)
+  +obtenerSiguienteEstado(actual)
+ }
+ class CredencialesValidator <<utilidad>>
+ class ProductoValidator <<utilidad>> { 
+  +{static} validar(...) : ProductoNuevo
+ }
+ class ApiException { 
+  -statusCode : int
+  -errorCode : String
+ }
+}
+package model {
+ class Usuario <<record>>
+ class Sesion <<record>>
+ enum Rol {
+  ADMINISTRADOR
+  OPERATIVO
+ }
+ class Producto
+ class ProductoNuevo <<record>>
+ class Pedido
+ class PedidoItem
+ class ApiErrorResponse
+ enum EstadoPedido {
+  PENDIENTE
+  EN_PREPARACION
+  LISTO
+  ENTREGADO
+ }
+}
+LoginWindow ..> RegistroDialog
+PedidosPanel ..> DetallePedidoDialog
+MainWindow *-- UsuariosPanel
+UsuariosPanel --> CafeOrdenApiClient
+UsuariosPanel --> SessionService
+UsuariosPanel ..> RegistroDialog
+UsuariosPanel ..> Tarea
+Usuario --> Rol
+FormularioDialog <|-- ProductoDialog
+FormularioDialog <|-- RegistroDialog
+FormularioDialog ..> Tarea
+RegistroDialog --> SessionService
+SessionService ..> CredencialesValidator
+LoginWindow ..> Estilo
+MainWindow ..> Estilo
+MainWindow ..> PestanasUI
+FormularioDialog ..> Estilo
+LoginWindow *-- Campo
+LoginWindow *-- Boton
+LoginWindow ..> Icono
+LoginWindow ..> MainWindow : abre
+LoginWindow --> SessionService
+MainWindow --> SessionService
+MainWindow ..> PermissionPolicy
+SessionService --> CafeOrdenApiClient
+SessionService ..> Sesion
+Sesion --> Rol
+MainWindow *-- PedidosPanel
+MainWindow *-- ProductosPanel
+PedidosPanel --> CafeOrdenApiClient
+PedidosPanel --> EstadoPedidoService
+ProductosPanel --> CafeOrdenApiClient
+ProductosPanel ..> ProductoDialog
+ProductosPanel ..> MensajesError
+PedidosPanel ..> MensajesError
+ProductoDialog ..> ProductoValidator
+ProductoValidator ..> ProductoNuevo : crea
+CafeOrdenApiClient --> EstadoPedidoService
+CafeOrdenApiClient ..> ApiException : lanza
+CafeOrdenApiClient ..> ApiErrorResponse
+CafeOrdenApiClient ..> Producto
+CafeOrdenApiClient ..> Pedido
+Pedido "1" *-- "1..*" PedidoItem
+Pedido --> EstadoPedido
+@enduml

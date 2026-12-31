@@ -7,6 +7,7 @@ from app import services
 from app.database import get_db
 from app.models import EstadoPedido
 from app.schemas import PedidoCreate, PedidoEstadoUpdate, PedidoOut
+from app.seguridad import solo_operativo
 
 router = APIRouter(prefix="/api/v1/pedidos", tags=["Pedidos"])
 
@@ -42,6 +43,7 @@ def listar_pedidos(
     "/{id}/estado",
     response_model=PedidoOut,
     summary="Avanzar estado del pedido",
+    dependencies=[Depends(solo_operativo)],
 )
 def actualizar_estado_pedido(
     payload: PedidoEstadoUpdate,
