@@ -1,0 +1,59 @@
+@startuml
+skinparam shadowing false
+skinparam defaultFontName Inter
+skinparam defaultFontSize 13
+skinparam dpi 180
+skinparam roundcorner 8
+skinparam ArrowColor #7A3E1D
+skinparam ActorBorderColor #7A3E1D
+skinparam ActorBackgroundColor #F3E6D6
+skinparam DatabaseBackgroundColor #F3E6D6
+skinparam DatabaseBorderColor #7A3E1D
+skinparam ParticipantBackgroundColor #DCEAF7
+skinparam ParticipantBorderColor #1F5F99
+skinparam ClassBackgroundColor #FFFFFF
+skinparam ClassHeaderBackgroundColor #F3E6D6
+skinparam ClassBorderColor #7A3E1D
+skinparam StateBackgroundColor #F3E6D6
+skinparam StateBorderColor #7A3E1D
+skinparam NoteBackgroundColor #FFF9DB
+skinparam NoteBorderColor #B99B2E
+skinparam responseMessageBelowArrow true
+title Casos de uso - CaféOrden
+left to right direction
+skinparam ranksep 60
+actor Cliente as C
+actor Administrador as A
+actor "Personal operativo" as O
+rectangle CaféOrden {
+usecase "Consultar catálogo\n(RF-01)\nJaner y Jorge" as U1 #D9F2E1
+usecase "Registrar pedido\n(RF-08, RF-09)\nJaner y Jorge" as U2 #D9F2E1
+usecase "Consultar pedido por código\n(RF-17)\nJaner y Jorge" as U3 #D9F2E1
+usecase "Registrar producto\n(RF-05)\nLina" as U4 #DCEAF7
+usecase "Editar producto\n(RF-06)\nLina" as U5 #DCEAF7
+usecase "Desactivar producto\n(RF-07)\nLina" as U6 #DCEAF7
+usecase "Gestionar usuarios\nLina" as U7 #DCEAF7
+usecase "Consultar pedidos\n(RF-14)\nLina" as U8 #DCEAF7
+usecase "Ver detalle del pedido\n(RF-15)\nLina" as U9 #DCEAF7
+usecase "Actualizar estado\n(RF-16)\nLina" as U10 #DCEAF7
+usecase "Iniciar sesión\n(RF-18)\nLina" as U11 #DCEAF7
+usecase "Generar código único\n(RF-13)\nAdrián" as U12 #EEEEEE
+}
+C --> U1
+C --> U2
+C --> U3
+A --> U4
+A --> U5
+A --> U6
+A --> U7
+O --> U8
+O --> U10
+U2 ..> U12 : <<include>>
+U9 .left.> U8 : <<extend>>
+U4 ..> U11 : <<include>>
+U5 ..> U11 : <<include>>
+U6 ..> U11 : <<include>>
+U7 ..> U11 : <<include>>
+U8 ..> U11 : <<include>>
+U10 ..> U11 : <<include>>
+@enduml

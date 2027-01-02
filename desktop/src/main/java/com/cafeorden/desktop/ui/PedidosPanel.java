@@ -18,9 +18,9 @@ import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
-import javax.swing.JScrollPane;
 import javax.swing.JTable;
 import javax.swing.ListSelectionModel;
+import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.table.DefaultTableModel;
 
@@ -40,6 +40,7 @@ public class PedidosPanel extends JPanel {
     private final JTable table;
     private final JComboBox<String> filtroEstado;
     private final JButton btnAvanzar;
+    private final JButton btnDetalle;
     private final JButton btnRefrescar;
     private final NumberFormat currencyFormat = NumberFormat.getCurrencyInstance(new Locale("es", "CO"));
 
@@ -50,9 +51,9 @@ public class PedidosPanel extends JPanel {
         this.estadoService = new EstadoPedidoService();
         this.statusUpdater = statusUpdater;
 
-        setLayout(new BorderLayout(10, 10));
+        setLayout(new BorderLayout());
 
-        JPanel toolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 6));
+        JPanel toolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 12));
         toolbar.add(new JLabel("Filtrar estado:"));
         filtroEstado = new JComboBox<>(new String[] {
             FILTRO_TODOS,
@@ -62,16 +63,23 @@ public class PedidosPanel extends JPanel {
             EstadoPedido.ENTREGADO.name()
         });
         filtroEstado.addActionListener(e -> refrescarAsync(false));
+        Estilo.lista(filtroEstado);
         toolbar.add(filtroEstado);
 
-        btnRefrescar = new JButton("↻ Refrescar");
+        btnRefrescar = Boton.secundario("↻ Refrescar");
         btnRefrescar.addActionListener(e -> refrescarAsync(false));
         toolbar.add(btnRefrescar);
 
-        btnAvanzar = new JButton("Avanzar Estado");
+        btnAvanzar = Boton.principal("Avanzar Estado");
         btnAvanzar.setEnabled(false);
         btnAvanzar.addActionListener(e -> avanzarSeleccionado());
         toolbar.add(btnAvanzar);
+
+        btnDetalle = Boton.secundario("Ver detalle");
+        btnDetalle.setEnabled(false);
+        btnDetalle.addActionListener(e -> obtenerPedidoSeleccionado().ifPresent(pedido ->
+                DetallePedidoDialog.mostrar(SwingUtilities.getWindowAncestor(this), pedido)));
+        toolbar.add(btnDetalle);
 
         add(toolbar, BorderLayout.NORTH);
 
@@ -82,7 +90,6 @@ public class PedidosPanel extends JPanel {
             }
         };
         table = new JTable(tableModel);
-        table.setRowHeight(28);
         table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         table.getSelectionModel().addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting()) {
@@ -90,7 +97,9 @@ public class PedidosPanel extends JPanel {
             }
         });
 
-        add(new JScrollPane(table), BorderLayout.CENTER);
+        add(Estilo.tabla(table), BorderLayout.CENTER);
+        table.getColumn("Estado Actual").setMinWidth(160);
+        table.getColumn("Ítems").setPreferredWidth(170);
     }
 
     /**
@@ -113,11 +122,10 @@ public class PedidosPanel extends JPanel {
             @Override
             protected void done() {
                 try {
-                    pedidosActuales = get();
-                    renderTabla(pedidosActuales);
+                    mostrarPedidos(get());
                     statusUpdater.accept("Pedidos sincronizados (" + pedidosActuales.size() + ")");
                 } catch (Exception ex) {
-                    String msg = extraerMensaje(ex);
+                    String msg = MensajesError.extraer(ex);
                     statusUpdater.accept("Error al consultar pedidos: " + msg);
                     if (!silencioso) {
                         JOptionPane.showMessageDialog(
@@ -131,8 +139,14 @@ public class PedidosPanel extends JPanel {
         }.execute();
     }
 
-    private void renderTabla(List<Pedido> pedidos) {
+    void mostrarPedidos(List<Pedido> pedidos) {
+        // El id se lee antes de reemplazar la lista: la fila seleccionada corresponde a la anterior.
         int selectedId = obtenerPedidoSeleccionado().map(Pedido::getId).orElse(-1);
+        pedidosActuales = pedidos;
+        renderTabla(pedidos, selectedId);
+    }
+
+    private void renderTabla(List<Pedido> pedidos, int selectedId) {
         tableModel.setRowCount(0);
 
         int rowToSelect = -1;
@@ -166,7 +180,7 @@ public class PedidosPanel extends JPanel {
         actualizarBotonAvance();
     }
 
-    private Optional<Pedido> obtenerPedidoSeleccionado() {
+    Optional<Pedido> obtenerPedidoSeleccionado() {
         int row = table.getSelectedRow();
         if (row < 0 || row >= pedidosActuales.size()) {
             return Optional.empty();
@@ -174,8 +188,13 @@ public class PedidosPanel extends JPanel {
         return Optional.of(pedidosActuales.get(row));
     }
 
+    void seleccionarFila(int fila) {
+        table.setRowSelectionInterval(fila, fila);
+    }
+
     private void actualizarBotonAvance() {
         Optional<Pedido> optPedido = obtenerPedidoSeleccionado();
+        btnDetalle.setEnabled(optPedido.isPresent());
         if (optPedido.isEmpty()) {
             btnAvanzar.setEnabled(false);
             btnAvanzar.setText("Avanzar Estado");
@@ -225,20 +244,10 @@ public class PedidosPanel extends JPanel {
                             + " actualizado a " + actualizado.getEstado().name());
                     refrescarAsync(true);
                 } catch (Exception ex) {
-                    String msg = extraerMensaje(ex);
-                    JOptionPane.showMessageDialog(
-                            PedidosPanel.this,
-                            msg,
-                            "No se pudo avanzar el estado",
-                            JOptionPane.ERROR_MESSAGE);
+                    MensajesError.mostrar(PedidosPanel.this, ex, "No se pudo avanzar el estado");
                     actualizarBotonAvance();
                 }
             }
         }.execute();
-    }
-
-    private String extraerMensaje(Exception ex) {
-        Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
-        return cause.getMessage() != null ? cause.getMessage() : "Error inesperado al comunicarse con la API.";
     }
 }

@@ -46,6 +46,12 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
 - Al arrancar se crea automáticamente `cafeorden.db` y se carga el **seed idempotente de 10 productos**.
 - Documentación interactiva disponible en `http://127.0.0.1:8000/docs`.
+- Crea al menos el primer administrador desde `backend/`, con la misma base de datos que usa la API. Las demás las crea un administrador en la pestaña **Usuarios**, con el rol que elija y listas para entrar. También se pueden solicitar con **Crear usuario** en el inicio de sesión y un administrador las aprueba. La clave se pide en pantalla (mínimo 10 caracteres):
+  ```powershell
+  python -m app.usuarios crear lina --rol ADMINISTRADOR
+  python -m app.usuarios crear barra --rol OPERATIVO
+  ```
+  Para cambiar una clave: `python -m app.usuarios clave lina`.
 - Para usar **PostgreSQL** en lugar de SQLite, define la variable de entorno:
   ```powershell
   $env:CAFEORDEN_DATABASE_URL = "postgresql+psycopg2://usuario:clave@localhost:5432/cafeorden"
@@ -77,9 +83,17 @@ Con el backend activo en `http://localhost:8000`:
 
 ```powershell
 cd desktop
-mvn verify        # Compila Java 17, ejecuta 23 pruebas JUnit 5 y audita Checkstyle (0 violaciones)
-mvn exec:java     # Abre la consola operativa Swing (Cola de Pedidos RF-04 + Disponibilidad RF-02)
+mvn verify        # Compila Java 17, ejecuta 71 pruebas JUnit 5 y audita Checkstyle (0 violaciones)
+mvn exec:java     # Abre la consola operativa Swing (pedidos, registro y disponibilidad de productos)
 ```
+
+También puedes abrir el ejecutable incluido, que solo necesita Java 17 o superior:
+
+```powershell
+java -jar dist/cafeorden-desktop-1.0.0.jar
+```
+
+En Windows, haz doble clic una vez en `desktop/crear-acceso-directo.bat`: crea el icono **CafeOrden** en el Escritorio, que enciende la API local y abre el programa.
 
 *(Opcional)* Para apuntar a otra URL de API: `mvn exec:java -Dexec.args="http://192.168.1.10:8000"`.
 
@@ -103,10 +117,12 @@ gradle testDebugUnitTest --no-daemon
 ## Documentación Formal de Calidad (SQA)
 
 - [CONTEXTO_CALIDAD.md](CONTEXTO_CALIDAD.md) — Especificación de requisitos `RF-01..RF-05` y `RNF-01..RNF-04`.
-- [docs/openapi.yaml](docs/openapi.yaml) — Contrato REST OpenAPI 3.1.0 (5 endpoints).
+- [docs/openapi.yaml](docs/openapi.yaml) — Contrato REST OpenAPI 3.1.0 (16 operaciones en 11 rutas).
 - [docs/qa/01_plan_de_pruebas_iso29119.md](docs/qa/01_plan_de_pruebas_iso29119.md) — Plan maestro de pruebas.
 - [docs/qa/02_casos_de_prueba.md](docs/qa/02_casos_de_prueba.md) — Casos de prueba ejecutados (`CP-01` a `CP-13`).
 - [docs/qa/03_matriz_trazabilidad.md](docs/qa/03_matriz_trazabilidad.md) — Matriz bidireccional requisitos ↔ pruebas ↔ defectos.
 - [docs/qa/04_gestion_defectos_template.md](docs/qa/04_gestion_defectos_template.md) — Plantilla GitHub Issues y severidades.
 - [docs/qa/05_informe_metricas_iso25010.md](docs/qa/05_informe_metricas_iso25010.md) — Informe real de las 6 métricas ISO/IEC 25010.
+- [docs/qa/06_aporte_lina_escritorio.md](docs/qa/06_aporte_lina_escritorio.md) — Evidencias de la aplicación de escritorio.
+- [docs/CONTROL_DE_CAMBIOS.md](docs/CONTROL_DE_CAMBIOS.md) — Qué cambió en las versiones 1.1, 1.2 y 1.3, por archivo y línea.
 - [.github/workflows/ci.yml](.github/workflows/ci.yml) — Pipeline automatizado de CI/CD en GitHub Actions.

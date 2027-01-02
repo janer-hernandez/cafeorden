@@ -1,0 +1,543 @@
+--- anterior/README.md
++++ actual/README.md
+@@ -46,7 +46,7 @@
+ 
+ - Al arrancar se crea automáticamente `cafeorden.db` y se carga el **seed idempotente de 10 productos**.
+ - Documentación interactiva disponible en `http://127.0.0.1:8000/docs`.
+-- Crea al menos el primer administrador desde `backend/`, con la misma base de datos que usa la API. Las demás cuentas se pueden solicitar con **Crear usuario** en el escritorio y un administrador las aprueba en la pestaña **Usuarios**. La clave se pide en pantalla (mínimo 10 caracteres):
++- Crea al menos el primer administrador desde `backend/`, con la misma base de datos que usa la API. Las demás las crea un administrador en la pestaña **Usuarios**, con el rol que elija y listas para entrar. También se pueden solicitar con **Crear usuario** en el inicio de sesión y un administrador las aprueba. La clave se pide en pantalla (mínimo 10 caracteres):
+   ```powershell
+   python -m app.usuarios crear lina --rol ADMINISTRADOR
+   python -m app.usuarios crear barra --rol OPERATIVO
+@@ -83,7 +83,7 @@
+ 
+ ```powershell
+ cd desktop
+-mvn verify        # Compila Java 17, ejecuta 69 pruebas JUnit 5 y audita Checkstyle (0 violaciones)
++mvn verify        # Compila Java 17, ejecuta 71 pruebas JUnit 5 y audita Checkstyle (0 violaciones)
+ mvn exec:java     # Abre la consola operativa Swing (pedidos, registro y disponibilidad de productos)
+ ```
+ 
+@@ -117,12 +117,12 @@
+ ## Documentación Formal de Calidad (SQA)
+ 
+ - [CONTEXTO_CALIDAD.md](CONTEXTO_CALIDAD.md) — Especificación de requisitos `RF-01..RF-05` y `RNF-01..RNF-04`.
+-- [docs/openapi.yaml](docs/openapi.yaml) — Contrato REST OpenAPI 3.1.0 (15 operaciones en 11 rutas).
++- [docs/openapi.yaml](docs/openapi.yaml) — Contrato REST OpenAPI 3.1.0 (16 operaciones en 11 rutas).
+ - [docs/qa/01_plan_de_pruebas_iso29119.md](docs/qa/01_plan_de_pruebas_iso29119.md) — Plan maestro de pruebas.
+ - [docs/qa/02_casos_de_prueba.md](docs/qa/02_casos_de_prueba.md) — Casos de prueba ejecutados (`CP-01` a `CP-13`).
+ - [docs/qa/03_matriz_trazabilidad.md](docs/qa/03_matriz_trazabilidad.md) — Matriz bidireccional requisitos ↔ pruebas ↔ defectos.
+ - [docs/qa/04_gestion_defectos_template.md](docs/qa/04_gestion_defectos_template.md) — Plantilla GitHub Issues y severidades.
+ - [docs/qa/05_informe_metricas_iso25010.md](docs/qa/05_informe_metricas_iso25010.md) — Informe real de las 6 métricas ISO/IEC 25010.
+ - [docs/qa/06_aporte_lina_escritorio.md](docs/qa/06_aporte_lina_escritorio.md) — Evidencias de la aplicación de escritorio.
+-- [docs/CONTROL_DE_CAMBIOS.md](docs/CONTROL_DE_CAMBIOS.md) — Qué cambió en las versiones 1.1 y 1.2, por archivo y línea.
++- [docs/CONTROL_DE_CAMBIOS.md](docs/CONTROL_DE_CAMBIOS.md) — Qué cambió en las versiones 1.1, 1.2 y 1.3, por archivo y línea.
+ - [.github/workflows/ci.yml](.github/workflows/ci.yml) — Pipeline automatizado de CI/CD en GitHub Actions.
+--- anterior/backend/app/config.py
++++ actual/backend/app/config.py
+@@ -7,7 +7,7 @@
+     """Parámetros configurables de la aplicación."""
+ 
+     app_name: str = "CaféOrden API"
+-    app_version: str = "1.2.0"
++    app_version: str = "1.3.0"
+     database_url: str = "sqlite:///./cafeorden.db"
+     cors_origins: list[str] = ["*"]
+     seed_on_startup: bool = True
+--- anterior/backend/app/routers/usuarios.py
++++ actual/backend/app/routers/usuarios.py
+@@ -6,7 +6,7 @@
+ from app import usuarios
+ from app.database import get_db
+ from app.models import Usuario
+-from app.schemas import UsuarioOut, UsuarioUpdate
++from app.schemas import UsuarioCreate, UsuarioOut, UsuarioUpdate
+ from app.seguridad import solo_administrador, usuario_actual
+ 
+ router = APIRouter(
+@@ -20,6 +20,19 @@
+ def listar_usuarios(db: Session = Depends(get_db)) -> list[UsuarioOut]:
+     """Retorna las cuentas, primero las que esperan aprobación."""
+     return [UsuarioOut.model_validate(usuario) for usuario in usuarios.listar_usuarios(db)]
++
++
++@router.post(
++    "",
++    response_model=UsuarioOut,
++    status_code=status.HTTP_201_CREATED,
++    summary="Crear una cuenta activa",
++)
++def crear_usuario(payload: UsuarioCreate, db: Session = Depends(get_db)) -> UsuarioOut:
++    """Crea una cuenta lista para entrar; no necesita aprobación posterior."""
++    return UsuarioOut.model_validate(
++        usuarios.crear_usuario(db, payload.usuario, payload.clave, payload.rol)
++    )
+ 
+ 
+ @router.patch("/{id}", response_model=UsuarioOut, summary="Cambiar rol y estado")
+--- anterior/backend/app/schemas.py
++++ actual/backend/app/schemas.py
+@@ -41,6 +41,12 @@
+ 
+ class RegistroIn(LoginIn):
+     """Datos para solicitar una cuenta; las reglas de negocio están en usuarios.py."""
++
++
++class UsuarioCreate(LoginIn):
++    """Cuenta que crea un administrador: queda activa y con el rol indicado."""
++
++    rol: Rol
+ 
+ 
+ class UsuarioOut(BaseModel):
+--- anterior/backend/pyproject.toml
++++ actual/backend/pyproject.toml
+@@ -1,6 +1,6 @@
+ [project]
+ name = "cafeorden-backend"
+-version = "1.2.0"
++version = "1.3.0"
+ description = "Backend Core REST API para CaféOrden (FastAPI + SQLAlchemy + Pydantic v2)"
+ requires-python = ">=3.11"
+ dependencies = [
+--- anterior/backend/tests/test_auth.py
++++ actual/backend/tests/test_auth.py
+@@ -24,6 +24,13 @@
+     ("PUT", "/api/v1/productos/1", PRODUCTO, "ADMINISTRADOR", 200),
+     ("DELETE", "/api/v1/productos/2", None, "ADMINISTRADOR", 204),
+     ("GET", "/api/v1/usuarios", None, "ADMINISTRADOR", 200),
++    (
++        "POST",
++        "/api/v1/usuarios",
++        {"usuario": "nueva", "clave": "clave-solo-para-pruebas", "rol": "OPERATIVO"},
++        "ADMINISTRADOR",
++        201,
++    ),
+     ("PATCH", "/api/v1/usuarios/2", {"rol": "OPERATIVO", "activo": True}, "ADMINISTRADOR", 200),
+     ("DELETE", "/api/v1/usuarios/2", None, "ADMINISTRADOR", 204),
+     ("PATCH", "/api/v1/pedidos/1/estado", AVANCE, "OPERATIVO", 200),
+--- anterior/backend/tests/test_usuarios.py
++++ actual/backend/tests/test_usuarios.py
+@@ -89,6 +89,45 @@
+     monkeypatch.setattr(usuarios, "MAXIMO_INACTIVOS", 1)
+     _registrar(client_con_seguridad, "ana")
+     assert _registrar(client_con_seguridad, "beto")["code"] == "REGISTRO_LLENO"
++
++
++@pytest.mark.parametrize("rol", ["ADMINISTRADOR", "OPERATIVO"])
++def test_administrador_crea_cuenta_lista_para_entrar(
++    client_con_seguridad: TestClient, admin: dict[str, str], rol: str
++) -> None:
++    """La cuenta queda activa con el rol elegido y entra sin aprobación."""
++    datos = {"usuario": " Ana ", "clave": CLAVE, "rol": rol}
++    resp = client_con_seguridad.post("/api/v1/usuarios", json=datos, headers=admin)
++    assert resp.status_code == 201
++    cuenta = resp.json()
++    assert (cuenta["nombre"], cuenta["rol"], cuenta["activo"]) == ("ana", rol, True)
++    assert "clave" not in resp.text
++
++    sesion = client_con_seguridad.post(LOGIN, json={"usuario": "ana", "clave": CLAVE})
++    assert (sesion.status_code, sesion.json()["rol"]) == (200, rol)
++
++
++@pytest.mark.parametrize(
++    ("cambio", "estado", "codigo"),
++    [
++        ({"usuario": "JEFA"}, 400, "USUARIO_DUPLICADO"),
++        ({"clave": "corta"}, 400, "DATO_INVALIDO"),
++        ({"rol": "DUEÑO"}, 422, None),
++    ],
++)
++def test_administrador_no_crea_cuentas_invalidas(
++    client_con_seguridad: TestClient,
++    admin: dict[str, str],
++    cambio: dict[str, str],
++    estado: int,
++    codigo: str | None,
++) -> None:
++    """Rigen las mismas reglas que en el registro público."""
++    datos = {"usuario": "ana", "clave": CLAVE, "rol": "OPERATIVO"} | cambio
++    resp = client_con_seguridad.post("/api/v1/usuarios", json=datos, headers=admin)
++    assert resp.status_code == estado
++    assert codigo is None or resp.json()["code"] == codigo
++    assert len(client_con_seguridad.get("/api/v1/usuarios", headers=admin).json()) == 1
+ 
+ 
+ def test_desactivar_o_cambiar_rol_corta_la_sesion(
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/service/CafeOrdenApiClient.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/service/CafeOrdenApiClient.java
+@@ -99,6 +99,14 @@
+                 .build());
+     }
+ 
++    Usuario crearUsuario(String usuario, String clave, Rol rol) throws ApiException {
++        HttpRequest request = nuevaSolicitud("/api/v1/usuarios")
++                .POST(HttpRequest.BodyPublishers.ofString(
++                        gson.toJson(Map.of("usuario", usuario, "clave", clave, "rol", rol))))
++                .build();
++        return gson.fromJson(execute(request).body(), Usuario.class);
++    }
++
+     void cerrarSesion() throws ApiException {
+         execute(nuevaSolicitud("/api/v1/auth/logout")
+                 .POST(HttpRequest.BodyPublishers.noBody())
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/service/SessionService.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/service/SessionService.java
+@@ -1,6 +1,8 @@
+ package com.cafeorden.desktop.service;
+ 
++import com.cafeorden.desktop.model.Rol;
+ import com.cafeorden.desktop.model.Sesion;
++import com.cafeorden.desktop.model.Usuario;
+ import java.net.URI;
+ import java.util.Set;
+ 
+@@ -49,6 +51,23 @@
+     }
+ 
+     /**
++     * Crea una cuenta activa con el rol indicado; la API exige una sesión de administrador.
++     *
++     * @param usuario nombre de usuario nuevo
++     * @param clave clave inicial; nunca se guarda ni se registra
++     * @param repeticion la misma clave escrita otra vez
++     * @param rol permisos de la cuenta
++     * @return cuenta creada
++     * @throws ApiException si el nombre ya existe, falta permiso o no hay conexión
++     * @throws IllegalArgumentException si algún dato no es válido
++     */
++    public Usuario crearUsuario(String usuario, String clave, String repeticion, Rol rol)
++            throws ApiException {
++        CredencialesValidator.validar(usuario, clave, repeticion);
++        return apiClient.crearUsuario(usuario.strip(), clave, rol);
++    }
++
++    /**
+      * Olvida el token y pide a la API que lo invalide. Sin conexión, el token vence solo.
+      */
+     public void cerrarSesion() {
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/ui/MainWindow.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/ui/MainWindow.java
+@@ -112,8 +112,8 @@
+             productos.refrescarAsync(false);
+         }
+         if (PermissionPolicy.puedeGestionarUsuarios(rol)) {
+-            UsuariosPanel usuarios =
+-                    new UsuariosPanel(apiClient, sesion.usuario(), this::actualizarEstadoBarra);
++            UsuariosPanel usuarios = new UsuariosPanel(
++                    apiClient, sessionService, sesion.usuario(), this::actualizarEstadoBarra);
+             tabs.addTab("Usuarios", usuarios);
+             tabs.addChangeListener(e -> {
+                 if (tabs.getSelectedComponent() == usuarios) {
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/ui/RegistroDialog.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/ui/RegistroDialog.java
+@@ -1,28 +1,49 @@
+ package com.cafeorden.desktop.ui;
+ 
++import com.cafeorden.desktop.model.Rol;
+ import com.cafeorden.desktop.service.SessionService;
+ import java.util.concurrent.Callable;
++import javax.swing.JComboBox;
+ import javax.swing.JPasswordField;
+ import javax.swing.JTextField;
+ 
+ /**
+- * Formulario para solicitar una cuenta desde el inicio de sesión; devuelve el nombre registrado.
++ * Formulario para crear una cuenta; devuelve el nombre registrado. Desde el inicio de sesión la
++ * cuenta queda por aprobar; el administrador elige el rol y la cuenta queda activa.
+  */
+ class RegistroDialog extends FormularioDialog<String> {
+     private final JTextField usuario = new JTextField(26);
+     private final JPasswordField clave = new JPasswordField(26);
+     private final JPasswordField repeticion = new JPasswordField(26);
+     private final SessionService sessionService;
++    private final JComboBox<Rol> rol;
+ 
++    /** Solicitud desde el inicio de sesión, sin elegir rol. */
+     RegistroDialog(SessionService sessionService) {
++        this(sessionService, null);
++    }
++
++    private RegistroDialog(SessionService sessionService, JComboBox<Rol> rol) {
+         super("Crear usuario", "Crear cuenta");
+         this.sessionService = sessionService;
++        this.rol = rol;
+         Estilo.agregarCampo(formulario, "Usuario", usuario,
+                 new Campo(usuario, Icono.USUARIO, "Ej. ana.gomez"));
+         Estilo.agregarCampo(formulario, "Contraseña", clave,
+                 new Campo(clave, Icono.CANDADO, "Mínimo 10 caracteres"));
+         Estilo.agregarCampo(formulario, "Repite la contraseña", repeticion,
+                 new Campo(repeticion, Icono.CANDADO, "La misma contraseña"));
++        if (rol != null) {
++            Estilo.lista(rol);
++            Estilo.agregarCampo(formulario, "Rol", rol, rol);
++        }
++    }
++
++    /** Formulario para el administrador; propone el rol con menos permisos. */
++    static RegistroDialog conRol(SessionService sessionService) {
++        JComboBox<Rol> roles = new JComboBox<>(Rol.values());
++        roles.setSelectedItem(Rol.OPERATIVO);
++        return new RegistroDialog(sessionService, roles);
+     }
+ 
+     @Override
+@@ -30,6 +51,10 @@
+         String nombre = usuario.getText();
+         String secreto = new String(clave.getPassword());
+         String repetido = new String(repeticion.getPassword());
++        if (rol != null) {
++            Rol elegido = (Rol) rol.getSelectedItem();
++            return () -> sessionService.crearUsuario(nombre, secreto, repetido, elegido).nombre();
++        }
+         return () -> {
+             sessionService.registrar(nombre, secreto, repetido);
+             return nombre.strip();
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/ui/UsuariosPanel.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/ui/UsuariosPanel.java
+@@ -3,6 +3,7 @@
+ import com.cafeorden.desktop.model.Rol;
+ import com.cafeorden.desktop.model.Usuario;
+ import com.cafeorden.desktop.service.CafeOrdenApiClient;
++import com.cafeorden.desktop.service.SessionService;
+ import java.awt.BorderLayout;
+ import java.awt.FlowLayout;
+ import java.util.List;
+@@ -12,18 +13,20 @@
+ import javax.swing.JPanel;
+ import javax.swing.JTable;
+ import javax.swing.ListSelectionModel;
++import javax.swing.SwingUtilities;
+ import javax.swing.table.DefaultTableModel;
+ 
+ /**
+- * Panel para aprobar, desactivar, cambiar de rol y eliminar cuentas (RF-18 de la ERS).
++ * Panel para crear, aprobar, desactivar, cambiar de rol y eliminar cuentas (RF-18 de la ERS).
+  */
+ class UsuariosPanel extends JPanel {
+     private static final String[] COLUMNAS = {"ID", "Usuario", "Rol", "Estado"};
+ 
+     private final CafeOrdenApiClient apiClient;
++    private final SessionService sessionService;
+     private final Consumer<String> statusUpdater;
+     private final String usuarioActual;
+-    private final JButton btnEstado = Boton.principal("Aprobar");
++    private final JButton btnEstado = Boton.secundario("Aprobar");
+     private final JButton btnRol = Boton.secundario("Cambiar rol");
+     private final JButton btnEliminar = Boton.secundario("Eliminar");
+     private final DefaultTableModel tableModel = new DefaultTableModel(COLUMNAS, 0) {
+@@ -35,20 +38,28 @@
+     private final JTable table = new JTable(tableModel);
+     private List<Usuario> usuarios = List.of();
+ 
+-    UsuariosPanel(CafeOrdenApiClient apiClient, String usuarioActual, Consumer<String> statusUpdater) {
++    UsuariosPanel(
++            CafeOrdenApiClient apiClient,
++            SessionService sessionService,
++            String usuarioActual,
++            Consumer<String> statusUpdater) {
+         this.apiClient = apiClient;
++        this.sessionService = sessionService;
+         this.usuarioActual = usuarioActual;
+         this.statusUpdater = statusUpdater;
+         setLayout(new BorderLayout());
+ 
+         JButton btnRefrescar = Boton.secundario("↻ Refrescar");
+         btnRefrescar.addActionListener(e -> refrescar());
++        JButton btnCrear = Boton.principal("Crear usuario");
++        btnCrear.addActionListener(e -> crear());
+         btnEstado.addActionListener(e -> cambiarEstado(seleccionado()));
+         btnRol.addActionListener(e -> cambiarRol(seleccionado()));
+         btnEliminar.addActionListener(e -> eliminar(seleccionado()));
+ 
+         JPanel toolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 12));
+         toolbar.add(btnRefrescar);
++        toolbar.add(btnCrear);
+         toolbar.add(btnEstado);
+         toolbar.add(btnRol);
+         toolbar.add(btnEliminar);
+@@ -61,21 +72,28 @@
+     }
+ 
+     void refrescar() {
+-        Tarea.ejecutar(apiClient::listarUsuarios, this::mostrar,
++        refrescar(null);
++    }
++
++    private void refrescar(String nuevo) {
++        Tarea.ejecutar(apiClient::listarUsuarios, cuentas -> mostrar(cuentas, nuevo),
+                 ex -> statusUpdater.accept("Error al cargar usuarios: " + MensajesError.extraer(ex)));
+     }
+ 
+-    void mostrar(List<Usuario> cuentas) {
++    /** Muestra las cuentas y selecciona la recién creada o, si no hay, la que ya estaba elegida. */
++    void mostrar(List<Usuario> cuentas, String nuevo) {
+         Usuario anterior = seleccionado();
++        String elegido = nuevo != null || anterior == null ? nuevo : anterior.nombre();
+         usuarios = cuentas;
+         tableModel.setRowCount(0);
+         for (Usuario cuenta : cuentas) {
+             tableModel.addRow(new Object[] {
+                 cuenta.id(), cuenta.nombre(), cuenta.rol(), cuenta.activo() ? "Activo" : "Sin acceso"});
+         }
+-        for (int fila = 0; anterior != null && fila < cuentas.size(); fila++) {
+-            if (cuentas.get(fila).id() == anterior.id()) {
++        for (int fila = 0; fila < cuentas.size(); fila++) {
++            if (cuentas.get(fila).nombre().equals(elegido)) {
+                 table.setRowSelectionInterval(fila, fila);
++                table.scrollRectToVisible(table.getCellRect(fila, 0, true));
+             }
+         }
+         actualizarBotones();
+@@ -100,6 +118,14 @@
+ 
+     private static Rol otroRol(Usuario cuenta) {
+         return cuenta.rol() == Rol.ADMINISTRADOR ? Rol.OPERATIVO : Rol.ADMINISTRADOR;
++    }
++
++    private void crear() {
++        String nombre = RegistroDialog.conRol(sessionService)
++                .mostrar(SwingUtilities.getWindowAncestor(this));
++        if (nombre != null) {
++            refrescar(nombre);
++        }
+     }
+ 
+     private void cambiarEstado(Usuario cuenta) {
+--- anterior/desktop/src/test/java/com/cafeorden/desktop/service/SessionServiceTest.java
++++ actual/desktop/src/test/java/com/cafeorden/desktop/service/SessionServiceTest.java
+@@ -7,6 +7,7 @@
+ 
+ import com.cafeorden.desktop.model.Rol;
+ import com.cafeorden.desktop.model.Sesion;
++import com.cafeorden.desktop.model.Usuario;
+ import com.sun.net.httpserver.HttpServer;
+ import java.io.IOException;
+ import java.net.InetSocketAddress;
+@@ -25,6 +26,7 @@
+  */
+ class SessionServiceTest {
+     private final List<String> cabeceras = new CopyOnWriteArrayList<>();
++    private final List<String> cuerpos = new CopyOnWriteArrayList<>();
+     private volatile int estadoProductos = 200;
+     private HttpServer server;
+     private CafeOrdenApiClient client;
+@@ -37,6 +39,8 @@
+                 "{\"token\":\"abc\",\"usuario\":\"ana\",\"rol\":\"OPERATIVO\",\"expira_en_segundos\":28800}");
+         responder("/api/v1/auth/logout", "{}");
+         responder("/api/v1/productos", "[]");
++        responder("/api/v1/usuarios",
++                "{\"id\":7,\"nombre\":\"beto\",\"rol\":\"OPERATIVO\",\"activo\":true}");
+         server.start();
+         client = new CafeOrdenApiClient("http://127.0.0.1:" + server.getAddress().getPort());
+         service = new SessionService(client);
+@@ -80,6 +84,24 @@
+     }
+ 
+     @Test
++    void elAdministradorDebeCrearLaCuentaConSuRolYSuToken() throws Exception {
++        service.iniciarSesion("ana", "x");
++        Usuario cuenta = service.crearUsuario(" beto ", "Cafe-2026-x", "Cafe-2026-x", Rol.OPERATIVO);
++
++        assertEquals(new Usuario(7, "beto", Rol.OPERATIVO, true), cuenta);
++        assertEquals("Bearer abc", cabeceras.get(1));
++        assertTrue(cuerpos.get(1).contains("\"usuario\":\"beto\""));
++        assertTrue(cuerpos.get(1).contains("\"rol\":\"OPERATIVO\""));
++    }
++
++    @Test
++    void noDebeEnviarUnaCuentaConClavesDistintas() {
++        assertThrows(IllegalArgumentException.class,
++                () -> service.crearUsuario("beto", "Cafe-2026-x", "Cafe-2026-y", Rol.OPERATIVO));
++        assertTrue(cabeceras.isEmpty());
++    }
++
++    @Test
+     void noDebeMostrarElTokenAlImprimirLaSesion() {
+         assertFalse(new Sesion("secreto", "ana", Rol.OPERATIVO, 60).toString().contains("secreto"));
+     }
+@@ -107,7 +129,7 @@
+ 
+     private void responder(String ruta, String json) {
+         server.createContext(ruta, exchange -> {
+-            exchange.getRequestBody().readAllBytes();
++            cuerpos.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+             cabeceras.add(String.valueOf(exchange.getRequestHeaders().getFirst("Authorization")));
+             byte[] cuerpo = json.getBytes(StandardCharsets.UTF_8);
+             int estado = ruta.endsWith("productos") ? estadoProductos : 200;
+--- anterior/docs/openapi.yaml
++++ actual/docs/openapi.yaml
+@@ -1,7 +1,7 @@
+ openapi: 3.1.0
+ info:
+   title: CaféOrden API
+-  version: 1.2.0
++  version: 1.3.0
+   summary: Contrato REST congelado (MVP) del sistema multiplataforma CaféOrden
+   description: |
+     API RESTful del sistema académico **CaféOrden** para gestión de catálogo de productos y
+@@ -416,6 +416,41 @@
+           $ref: "#/components/responses/UnauthorizedResponse"
+         "403":
+           $ref: "#/components/responses/ForbiddenResponse"
++
++    post:
++      tags:
++        - Usuarios
++      operationId: crearUsuario
++      summary: Crear una cuenta activa
++      description: La cuenta queda lista para iniciar sesión con el rol indicado, sin aprobación.
++      security:
++        - bearerAuth: []
++      x-rol-requerido: ADMINISTRADOR
++      requestBody:
++        required: true
++        content:
++          application/json:
++            schema:
++              $ref: "#/components/schemas/UsuarioCreate"
++      responses:
++        "201":
++          description: Cuenta creada y activa.
++          content:
++            application/json:
++              schema:
++                $ref: "#/components/schemas/Usuario"
++        "400":
++          description: Cuenta rechazada (`USUARIO_DUPLICADO` o `DATO_INVALIDO`).
++          content:
++            application/json:
++              schema:
++                $ref: "#/components/schemas/ErrorResponse"
++        "401":
++          $ref: "#/components/responses/UnauthorizedResponse"
++        "403":
++          $ref: "#/components/responses/ForbiddenResponse"
++        "422":
++          $ref: "#/components/responses/ValidationErrorResponse"
+ 
+   /api/v1/usuarios/{id}:
+     patch:
+@@ -820,6 +855,22 @@
+         activo:
+           type: boolean
+ 
++    UsuarioCreate:
++      type: object
++      additionalProperties: false
++      required: [usuario, clave, rol]
++      properties:
++        usuario:
++          type: string
++          maxLength: 50
++        clave:
++          type: string
++          format: password
++          maxLength: 128
++        rol:
++          type: string
++          enum: [ADMINISTRADOR, OPERATIVO]
++
+     UsuarioUpdate:
+       type: object
+       additionalProperties: false

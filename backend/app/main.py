@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.database import SessionLocal, init_db
 from app.exceptions import register_exception_handlers
-from app.routers import pedidos, productos
+from app.routers import auth, pedidos, productos, usuarios
 from app.seed import seed_productos
 
 
@@ -41,6 +41,8 @@ def create_app(use_lifespan: bool = True) -> FastAPI:
     )
 
     register_exception_handlers(application)
+    application.include_router(auth.router)
+    application.include_router(usuarios.router)
     application.include_router(productos.router)
     application.include_router(pedidos.router)
     return application

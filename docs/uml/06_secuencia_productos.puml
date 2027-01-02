@@ -1,0 +1,56 @@
+@startuml
+skinparam shadowing false
+skinparam defaultFontName Inter
+skinparam defaultFontSize 13
+skinparam dpi 180
+skinparam roundcorner 8
+skinparam ArrowColor #7A3E1D
+skinparam ActorBorderColor #7A3E1D
+skinparam ActorBackgroundColor #F3E6D6
+skinparam DatabaseBackgroundColor #F3E6D6
+skinparam DatabaseBorderColor #7A3E1D
+skinparam ParticipantBackgroundColor #DCEAF7
+skinparam ParticipantBorderColor #1F5F99
+skinparam ClassBackgroundColor #FFFFFF
+skinparam ClassHeaderBackgroundColor #F3E6D6
+skinparam ClassBorderColor #7A3E1D
+skinparam StateBackgroundColor #F3E6D6
+skinparam StateBorderColor #7A3E1D
+skinparam NoteBackgroundColor #FFF9DB
+skinparam NoteBorderColor #B99B2E
+skinparam responseMessageBelowArrow true
+title Secuencia - Gestión de productos (RF-05, RF-06, RF-07)
+hide footbox
+actor Administrador as P
+participant ProductosPanel as V
+participant ProductoDialog as D
+participant CafeOrdenApiClient as C
+participant "API FastAPI" as A #EEEEEE
+database "Base de\ndatos" as B
+== Registrar o editar (RF-05, RF-06) ==
+P -> V : pulsa Registrar o Editar
+V -> D : abre el formulario
+P -> D : escribe los datos
+D -> D : ProductoValidator.validar(...)
+D -> C : crearProducto / editarProducto
+C -> A : POST /productos o PUT /productos/{id}
+A -> B : verificar sesión y rol ADMINISTRADOR
+alt datos válidos y autorizado
+A -> B : guardar producto
+A --> C : 201 o 200 producto
+C --> V : Producto
+V --> P : aparece en la tabla
+else nombre repetido, sin permiso o dato inválido
+A --> C : 400, 401, 403 o 422
+C --> D : ApiException
+D --> P : mensaje; conserva lo escrito
+end
+== Desactivar (RF-07) ==
+P -> V : pulsa Desactivar
+V -> C : cambiarActivo(id, false)
+C -> A : PATCH /productos/{id}/activo
+A -> B : actualizar; no borra el historial
+A --> C : 200 producto
+C --> V : Producto
+V --> P : estado Desactivado; sale de la web
+@enduml

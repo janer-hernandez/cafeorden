@@ -7,10 +7,11 @@ class Settings(BaseSettings):
     """Parámetros configurables de la aplicación."""
 
     app_name: str = "CaféOrden API"
-    app_version: str = "1.0.0"
+    app_version: str = "1.3.0"
     database_url: str = "sqlite:///./cafeorden.db"
     cors_origins: list[str] = ["*"]
     seed_on_startup: bool = True
+    sesion_horas: int = 8
 
     model_config = SettingsConfigDict(
         env_prefix="CAFEORDEN_",

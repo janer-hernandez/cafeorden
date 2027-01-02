@@ -13,14 +13,14 @@ import java.util.function.Consumer;
 import javax.swing.JButton;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
-import javax.swing.JScrollPane;
 import javax.swing.JTable;
 import javax.swing.ListSelectionModel;
+import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.table.DefaultTableModel;
 
 /**
- * Panel operativo de control de disponibilidad de productos del catálogo (RF-02).
+ * Panel para registrar, editar, desactivar (RF-05 a RF-07 de la ERS), agotar y eliminar productos.
  */
 public class ProductosPanel extends JPanel {
     private static final String[] COLUMNAS = {
@@ -31,26 +31,45 @@ public class ProductosPanel extends JPanel {
     private final Consumer<String> statusUpdater;
     private final DefaultTableModel tableModel;
     private final JTable table;
+    private final JButton btnEditar;
     private final JButton btnToggle;
+    private final JButton btnActivo;
+    private final JButton btnEliminar;
     private final NumberFormat currencyFormat = NumberFormat.getCurrencyInstance(new Locale("es", "CO"));
 
     private List<Producto> productosActuales = new ArrayList<>();
+    private int idPorSeleccionar = -1;
 
     public ProductosPanel(CafeOrdenApiClient apiClient, Consumer<String> statusUpdater) {
         this.apiClient = apiClient;
         this.statusUpdater = statusUpdater;
 
-        setLayout(new BorderLayout(10, 10));
+        setLayout(new BorderLayout());
 
-        JPanel toolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 6));
-        JButton btnRefrescar = new JButton("↻ Refrescar Catálogo");
+        JPanel toolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 12));
+        JButton btnRefrescar = Boton.secundario("↻ Refrescar");
         btnRefrescar.addActionListener(e -> refrescarAsync(false));
         toolbar.add(btnRefrescar);
 
-        btnToggle = new JButton("Alternar Disponibilidad");
-        btnToggle.setEnabled(false);
+        JButton btnRegistrar = Boton.principal("Registrar");
+        btnRegistrar.addActionListener(e -> registrarProducto());
+        toolbar.add(btnRegistrar);
+
+        btnEditar = Boton.secundario("Editar");
+        btnEditar.addActionListener(e -> obtenerProductoSeleccionado().ifPresent(this::editarProducto));
+        toolbar.add(btnEditar);
+
+        btnToggle = Boton.secundario("Alternar Disponibilidad");
         btnToggle.addActionListener(e -> alternarDisponibilidadSeleccionado());
         toolbar.add(btnToggle);
+
+        btnActivo = Boton.secundario("Desactivar");
+        btnActivo.addActionListener(e -> obtenerProductoSeleccionado().ifPresent(this::cambiarActivo));
+        toolbar.add(btnActivo);
+
+        btnEliminar = Boton.secundario("Eliminar");
+        btnEliminar.addActionListener(e -> obtenerProductoSeleccionado().ifPresent(this::eliminarProducto));
+        toolbar.add(btnEliminar);
 
         add(toolbar, BorderLayout.NORTH);
 
@@ -61,15 +80,15 @@ public class ProductosPanel extends JPanel {
             }
         };
         table = new JTable(tableModel);
-        table.setRowHeight(28);
         table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         table.getSelectionModel().addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting()) {
-                actualizarBotonToggle();
+                actualizarBotones();
             }
         });
 
-        add(new JScrollPane(table), BorderLayout.CENTER);
+        add(Estilo.tabla(table), BorderLayout.CENTER);
+        actualizarBotones();
     }
 
     /**
@@ -87,11 +106,10 @@ public class ProductosPanel extends JPanel {
             @Override
             protected void done() {
                 try {
-                    productosActuales = get();
-                    renderTabla(productosActuales);
+                    mostrarProductos(get());
                     statusUpdater.accept("Catálogo sincronizado (" + productosActuales.size() + " productos)");
                 } catch (Exception ex) {
-                    String msg = extraerMensaje(ex);
+                    String msg = MensajesError.extraer(ex);
                     statusUpdater.accept("Error al cargar catálogo: " + msg);
                     if (!silencioso) {
                         JOptionPane.showMessageDialog(
@@ -105,8 +123,18 @@ public class ProductosPanel extends JPanel {
         }.execute();
     }
 
-    private void renderTabla(List<Producto> productos) {
+    private void mostrarProductos(List<Producto> productos) {
+        // El id se lee antes de reemplazar la lista: la fila seleccionada corresponde a la anterior.
         int selectedId = obtenerProductoSeleccionado().map(Producto::getId).orElse(-1);
+        if (idPorSeleccionar >= 0) {
+            selectedId = idPorSeleccionar;
+            idPorSeleccionar = -1;
+        }
+        productosActuales = productos;
+        renderTabla(productos, selectedId);
+    }
+
+    private void renderTabla(List<Producto> productos, int selectedId) {
         tableModel.setRowCount(0);
 
         int rowToSelect = -1;
@@ -117,7 +145,7 @@ public class ProductosPanel extends JPanel {
                 p.getNombre(),
                 p.getCategoria(),
                 currencyFormat.format(p.getPrecioUnitario()),
-                p.isDisponible() ? "Disponible" : "Agotado"
+                estado(p)
             });
             if (p.getId() == selectedId) {
                 rowToSelect = i;
@@ -126,8 +154,16 @@ public class ProductosPanel extends JPanel {
 
         if (rowToSelect >= 0) {
             table.setRowSelectionInterval(rowToSelect, rowToSelect);
+            table.scrollRectToVisible(table.getCellRect(rowToSelect, 0, true));
         }
-        actualizarBotonToggle();
+        actualizarBotones();
+    }
+
+    private static String estado(Producto producto) {
+        if (!producto.isActivo()) {
+            return "Desactivado";
+        }
+        return producto.isDisponible() ? "Disponible" : "Agotado";
     }
 
     private Optional<Producto> obtenerProductoSeleccionado() {
@@ -138,8 +174,12 @@ public class ProductosPanel extends JPanel {
         return Optional.of(productosActuales.get(row));
     }
 
-    private void actualizarBotonToggle() {
+    private void actualizarBotones() {
         Optional<Producto> opt = obtenerProductoSeleccionado();
+        btnEditar.setEnabled(opt.isPresent());
+        btnEliminar.setEnabled(opt.isPresent());
+        btnActivo.setEnabled(opt.isPresent());
+        btnActivo.setText(opt.map(Producto::isActivo).orElse(true) ? "Desactivar" : "Activar");
         if (opt.isEmpty()) {
             btnToggle.setEnabled(false);
             btnToggle.setText("Alternar Disponibilidad");
@@ -148,6 +188,61 @@ public class ProductosPanel extends JPanel {
         Producto prod = opt.get();
         btnToggle.setEnabled(true);
         btnToggle.setText(prod.isDisponible() ? "Marcar como Agotado" : "Marcar como Disponible");
+    }
+
+    private void registrarProducto() {
+        abrirFormulario(null, apiClient::crearProducto, "registrado");
+    }
+
+    private void editarProducto(Producto producto) {
+        abrirFormulario(
+                producto, datos -> apiClient.editarProducto(producto.getId(), datos), "actualizado");
+    }
+
+    private void abrirFormulario(Producto original, ProductoDialog.Guardado guardado, String accion) {
+        List<String> categorias = productosActuales.stream()
+                .map(Producto::getCategoria)
+                .distinct()
+                .sorted()
+                .toList();
+        Producto resultado = new ProductoDialog(categorias, original, guardado)
+                .mostrar(SwingUtilities.getWindowAncestor(this));
+        if (resultado != null) {
+            idPorSeleccionar = resultado.getId();
+            statusUpdater.accept("Producto '" + resultado.getNombre() + "' " + accion);
+            refrescarAsync(true);
+        }
+    }
+
+    private void cambiarActivo(Producto producto) {
+        Tarea.ejecutar(
+                () -> apiClient.cambiarActivo(producto.getId(), !producto.isActivo()),
+                actualizado -> {
+                    statusUpdater.accept("Producto '" + actualizado.getNombre() + "' "
+                            + (actualizado.isActivo() ? "activado" : "desactivado"));
+                    refrescarAsync(true);
+                },
+                ex -> MensajesError.mostrar(this, ex, "No se pudo cambiar el producto"));
+    }
+
+    private void eliminarProducto(Producto producto) {
+        String pregunta = "¿Eliminar '" + producto.getNombre() + "' del catálogo? No se puede deshacer.";
+        if (!MensajesError.confirmar(this, pregunta, "Eliminar")) {
+            return;
+        }
+        Tarea.ejecutar(
+                () -> {
+                    apiClient.eliminarProducto(producto.getId());
+                    return producto.getNombre();
+                },
+                nombre -> {
+                    statusUpdater.accept("Producto '" + nombre + "' eliminado");
+                    refrescarAsync(true);
+                },
+                ex -> {
+                    MensajesError.mostrar(this, ex, "No se eliminó el producto");
+                    refrescarAsync(true);
+                });
     }
 
     private void alternarDisponibilidadSeleccionado() {
@@ -174,19 +269,10 @@ public class ProductosPanel extends JPanel {
                             "Producto '" + actualizado.getNombre() + "' marcado como " + estadoTexto);
                     refrescarAsync(true);
                 } catch (Exception ex) {
-                    JOptionPane.showMessageDialog(
-                            ProductosPanel.this,
-                            extraerMensaje(ex),
-                            "Error al actualizar disponibilidad",
-                            JOptionPane.ERROR_MESSAGE);
-                    actualizarBotonToggle();
+                    MensajesError.mostrar(ProductosPanel.this, ex, "Error al actualizar disponibilidad");
+                    actualizarBotones();
                 }
             }
         }.execute();
-    }
-
-    private String extraerMensaje(Exception ex) {
-        Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
-        return cause.getMessage() != null ? cause.getMessage() : "Error inesperado al comunicarse con la API.";
     }
 }

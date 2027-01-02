@@ -1,0 +1,59 @@
+@startuml
+skinparam shadowing false
+skinparam defaultFontName Inter
+skinparam defaultFontSize 13
+skinparam dpi 180
+skinparam roundcorner 8
+skinparam ArrowColor #7A3E1D
+skinparam ActorBorderColor #7A3E1D
+skinparam ActorBackgroundColor #F3E6D6
+skinparam DatabaseBackgroundColor #F3E6D6
+skinparam DatabaseBorderColor #7A3E1D
+skinparam ParticipantBackgroundColor #DCEAF7
+skinparam ParticipantBorderColor #1F5F99
+skinparam ClassBackgroundColor #FFFFFF
+skinparam ClassHeaderBackgroundColor #F3E6D6
+skinparam ClassBorderColor #7A3E1D
+skinparam StateBackgroundColor #F3E6D6
+skinparam StateBorderColor #7A3E1D
+skinparam NoteBackgroundColor #FFF9DB
+skinparam NoteBorderColor #B99B2E
+skinparam responseMessageBelowArrow true
+title Secuencia - Consulta y actualización de pedidos (RF-14 a RF-17)
+hide footbox
+actor Operativo as P
+participant PedidosPanel as V
+participant CafeOrdenApiClient as C
+participant "API FastAPI" as A #EEEEEE
+database "Base de\ndatos" as B
+participant "Sitio web" as W #D9F2E1
+actor Cliente as K
+loop actualización automática o botón Refrescar
+V -> C : listarPedidos(estado)
+C -> A : GET /pedidos
+A -> B : consultar
+A --> C : 200 pedidos
+C --> V : lista
+end
+P -> V : pulsa Ver detalle
+V --> P : productos, cantidades y total (RF-15)
+P -> V : pulsa Avanzar
+V -> C : actualizarEstadoPedido(id, actual, nuevo)
+C -> A : PATCH /pedidos/{id}/estado
+A -> B : verificar sesión y rol OPERATIVO
+A -> A : validar la transición
+alt transición válida
+A -> B : guardar estado
+A --> C : 200 pedido
+C --> V : Pedido
+V --> P : nuevo estado en la tabla
+else transición inválida o pedido finalizado
+A --> C : 400
+C --> V : ApiException
+V --> P : mensaje de error
+end
+K -> W : consulta el código
+W -> A : GET /pedidos?codigo=ORD-0001
+A --> W : 200 pedido
+W --> K : muestra el nuevo estado (RF-17)
+@enduml

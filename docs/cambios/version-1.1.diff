@@ -1,0 +1,2637 @@
+--- anterior/.github/workflows/ci.yml
++++ actual/.github/workflows/ci.yml
+@@ -40,7 +40,7 @@
+       - name: Validar contrato OpenAPI 3.1
+         working-directory: .
+         run: |
+-          python -c "import yaml, pathlib; data = yaml.safe_load(pathlib.Path('docs/openapi.yaml').read_text(encoding='utf-8')); assert data['openapi'] == '3.1.0'; assert len(data['paths']) == 6; print('OpenAPI 3.1 OK')"
++          python -c "import yaml, pathlib; data = yaml.safe_load(pathlib.Path('docs/openapi.yaml').read_text(encoding='utf-8')); assert data['openapi'] == '3.1.0'; assert len(data['paths']) == 10; print('OpenAPI 3.1 OK')"
+ 
+       - name: Análisis estático PEP 8 (ruff check)
+         run: ruff check .
+--- anterior/README.md
++++ actual/README.md
+@@ -46,7 +46,7 @@
+ 
+ - Al arrancar se crea automáticamente `cafeorden.db` y se carga el **seed idempotente de 10 productos**.
+ - Documentación interactiva disponible en `http://127.0.0.1:8000/docs`.
+-- Antes de abrir el escritorio, crea un usuario por rol desde `backend/`, con la misma base de datos que usa la API. La clave se pide en pantalla (mínimo 10 caracteres):
++- Crea al menos el primer administrador desde `backend/`, con la misma base de datos que usa la API. Las demás cuentas se pueden solicitar con **Crear usuario** en el escritorio y un administrador las aprueba en la pestaña **Usuarios**. La clave se pide en pantalla (mínimo 10 caracteres):
+   ```powershell
+   python -m app.usuarios crear lina --rol ADMINISTRADOR
+   python -m app.usuarios crear barra --rol OPERATIVO
+@@ -83,7 +83,7 @@
+ 
+ ```powershell
+ cd desktop
+-mvn verify        # Compila Java 17, ejecuta 49 pruebas JUnit 5 y audita Checkstyle (0 violaciones)
++mvn verify        # Compila Java 17, ejecuta 66 pruebas JUnit 5 y audita Checkstyle (0 violaciones)
+ mvn exec:java     # Abre la consola operativa Swing (pedidos, registro y disponibilidad de productos)
+ ```
+ 
+@@ -117,11 +117,12 @@
+ ## Documentación Formal de Calidad (SQA)
+ 
+ - [CONTEXTO_CALIDAD.md](CONTEXTO_CALIDAD.md) — Especificación de requisitos `RF-01..RF-05` y `RNF-01..RNF-04`.
+-- [docs/openapi.yaml](docs/openapi.yaml) — Contrato REST OpenAPI 3.1.0 (8 endpoints).
++- [docs/openapi.yaml](docs/openapi.yaml) — Contrato REST OpenAPI 3.1.0 (14 operaciones en 10 rutas).
+ - [docs/qa/01_plan_de_pruebas_iso29119.md](docs/qa/01_plan_de_pruebas_iso29119.md) — Plan maestro de pruebas.
+ - [docs/qa/02_casos_de_prueba.md](docs/qa/02_casos_de_prueba.md) — Casos de prueba ejecutados (`CP-01` a `CP-13`).
+ - [docs/qa/03_matriz_trazabilidad.md](docs/qa/03_matriz_trazabilidad.md) — Matriz bidireccional requisitos ↔ pruebas ↔ defectos.
+ - [docs/qa/04_gestion_defectos_template.md](docs/qa/04_gestion_defectos_template.md) — Plantilla GitHub Issues y severidades.
+ - [docs/qa/05_informe_metricas_iso25010.md](docs/qa/05_informe_metricas_iso25010.md) — Informe real de las 6 métricas ISO/IEC 25010.
+ - [docs/qa/06_aporte_lina_escritorio.md](docs/qa/06_aporte_lina_escritorio.md) — Evidencias de la aplicación de escritorio.
++- [docs/CONTROL_DE_CAMBIOS.md](docs/CONTROL_DE_CAMBIOS.md) — Qué cambió en la versión 1.1, por archivo y línea.
+ - [.github/workflows/ci.yml](.github/workflows/ci.yml) — Pipeline automatizado de CI/CD en GitHub Actions.
+--- anterior/backend/app/config.py
++++ actual/backend/app/config.py
+@@ -7,7 +7,7 @@
+     """Parámetros configurables de la aplicación."""
+ 
+     app_name: str = "CaféOrden API"
+-    app_version: str = "1.0.0"
++    app_version: str = "1.1.0"
+     database_url: str = "sqlite:///./cafeorden.db"
+     cors_origins: list[str] = ["*"]
+     seed_on_startup: bool = True
+--- anterior/backend/app/database.py
++++ actual/backend/app/database.py
+@@ -1,9 +1,10 @@
+ """Configuración de motor SQLAlchemy y sesiones de base de datos."""
+ 
+ import os
++import sqlite3
+ from collections.abc import Generator
+ 
+-from sqlalchemy import Engine, create_engine
++from sqlalchemy import Engine, create_engine, event, inspect, text
+ from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+ from sqlalchemy.pool import NullPool
+ 
+@@ -12,6 +13,13 @@
+ 
+ class Base(DeclarativeBase):
+     """Clase base declarativa para los modelos ORM."""
++
++
++@event.listens_for(Engine, "connect")
++def _exigir_claves_foraneas(conexion: object, _registro: object) -> None:
++    """SQLite ignora las claves foráneas si no se activan en cada conexión."""
++    if isinstance(conexion, sqlite3.Connection):
++        conexion.execute("PRAGMA foreign_keys = ON")
+ 
+ 
+ def build_engine(database_url: str) -> Engine:
+@@ -39,10 +47,22 @@
+ 
+ 
+ def init_db(target_engine: Engine | None = None) -> None:
+-    """Crea todas las tablas definidas en los modelos ORM."""
++    """Crea las tablas que falten y actualiza las de versiones anteriores sin borrar datos."""
+     from app import models  # noqa: F401
+ 
+-    Base.metadata.create_all(bind=target_engine or engine)
++    destino = target_engine or engine
++    Base.metadata.create_all(bind=destino)
++    _agregar_columna_activo(destino)
++
++
++def _agregar_columna_activo(destino: Engine) -> None:
++    """Migra bases creadas antes del registro de usuarios; las cuentas existentes siguen activas."""
++    columnas = {columna["name"] for columna in inspect(destino).get_columns("usuarios")}
++    if "activo" not in columnas:
++        with destino.begin() as conexion:
++            conexion.execute(
++                text("ALTER TABLE usuarios ADD COLUMN activo BOOLEAN NOT NULL DEFAULT TRUE")
++            )
+ 
+ 
+ def get_db() -> Generator[Session, None, None]:
+--- anterior/backend/app/exceptions.py
++++ actual/backend/app/exceptions.py
+@@ -70,6 +70,16 @@
+         )
+         return JSONResponse(status_code=exc.status_code, content=payload.model_dump())
+ 
++    @app.exception_handler(Exception)
++    async def handle_unexpected_error(_request: Request, _exc: Exception) -> JSONResponse:
++        """Oculta el detalle interno al cliente; Starlette lo deja en el registro del servidor."""
++        payload = ErrorResponse(
++            code="ERROR_INTERNO", message="Ocurrió un error en el servidor. Inténtalo de nuevo."
++        )
++        return JSONResponse(
++            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, content=payload.model_dump()
++        )
++
+     @app.exception_handler(RequestValidationError)
+     async def handle_validation_error(
+         _request: Request,
+--- anterior/backend/app/main.py
++++ actual/backend/app/main.py
+@@ -9,7 +9,7 @@
+ from app.config import settings
+ from app.database import SessionLocal, init_db
+ from app.exceptions import register_exception_handlers
+-from app.routers import auth, pedidos, productos
++from app.routers import auth, pedidos, productos, usuarios
+ from app.seed import seed_productos
+ 
+ 
+@@ -42,6 +42,7 @@
+ 
+     register_exception_handlers(application)
+     application.include_router(auth.router)
++    application.include_router(usuarios.router)
+     application.include_router(productos.router)
+     application.include_router(pedidos.router)
+     return application
+--- anterior/backend/app/models.py
++++ actual/backend/app/models.py
+@@ -39,6 +39,7 @@
+     nombre: Mapped[str] = mapped_column(String(50), nullable=False, unique=True)
+     clave_hash: Mapped[str] = mapped_column(String(200), nullable=False)
+     rol: Mapped[str] = mapped_column(String(20), nullable=False)
++    activo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+ 
+ 
+ class Sesion(Base):
+--- anterior/backend/app/routers/auth.py
++++ actual/backend/app/routers/auth.py
+@@ -1,14 +1,27 @@
+-"""Endpoints REST de inicio y cierre de sesión (RF-18 de la ERS)."""
++"""Endpoints REST de registro, inicio y cierre de sesión (RF-18 de la ERS)."""
+ 
+ from fastapi import APIRouter, Depends, status
+ from sqlalchemy.orm import Session
+ 
+-from app import seguridad
++from app import seguridad, usuarios
+ from app.config import settings
+ from app.database import get_db
+-from app.schemas import LoginIn, SesionOut
++from app.schemas import LoginIn, RegistroIn, SesionOut, UsuarioOut
+ 
+ router = APIRouter(prefix="/api/v1/auth", tags=["Autenticación"])
++
++
++@router.post(
++    "/registro",
++    response_model=UsuarioOut,
++    status_code=status.HTTP_201_CREATED,
++    summary="Solicitar una cuenta",
++)
++def registrar(payload: RegistroIn, db: Session = Depends(get_db)) -> UsuarioOut:
++    """Crea una cuenta operativa inactiva, a la espera de un administrador."""
++    return UsuarioOut.model_validate(
++        usuarios.registrar_usuario(db, payload.usuario, payload.clave)
++    )
+ 
+ 
+ @router.post("/login", response_model=SesionOut, summary="Iniciar sesión")
+--- anterior/backend/app/routers/productos.py
++++ actual/backend/app/routers/productos.py
+@@ -1,11 +1,16 @@
+-"""Endpoints REST de gestión del catálogo de productos (RF-01, RF-02) y registro (RF-05 ERS)."""
++"""Endpoints REST de gestión del catálogo de productos (RF-01, RF-02; RF-05 y RF-06 ERS)."""
+ 
+ from fastapi import APIRouter, Depends, Path, Query, status
+ from sqlalchemy.orm import Session
+ 
+ from app import services
+ from app.database import get_db
+-from app.schemas import ProductoCreate, ProductoDisponibilidadUpdate, ProductoOut
++from app.schemas import (
++    ProductoCreate,
++    ProductoDisponibilidadUpdate,
++    ProductoOut,
++    ProductoUpdate,
++)
+ from app.seguridad import solo_administrador
+ 
+ router = APIRouter(prefix="/api/v1/productos", tags=["Productos"])
+@@ -37,6 +42,32 @@
+     return ProductoOut.model_validate(services.crear_producto(db, payload))
+ 
+ 
++@router.put(
++    "/{id}",
++    response_model=ProductoOut,
++    summary="Editar un producto",
++    dependencies=[Depends(solo_administrador)],
++)
++def editar_producto(
++    payload: ProductoUpdate,
++    id: int = Path(..., ge=1),
++    db: Session = Depends(get_db),
++) -> ProductoOut:
++    """Reemplaza nombre, descripción, categoría y precio."""
++    return ProductoOut.model_validate(services.editar_producto(db, id, payload))
++
++
++@router.delete(
++    "/{id}",
++    status_code=status.HTTP_204_NO_CONTENT,
++    summary="Eliminar un producto sin pedidos",
++    dependencies=[Depends(solo_administrador)],
++)
++def eliminar_producto(id: int = Path(..., ge=1), db: Session = Depends(get_db)) -> None:
++    """Elimina el producto; si algún pedido lo usa, responde 400 y no borra nada."""
++    services.eliminar_producto(db, id)
++
++
+ @router.patch(
+     "/{id}/disponibilidad",
+     response_model=ProductoOut,
+--- /dev/null
++++ actual/backend/app/routers/usuarios.py
+@@ -0,0 +1,43 @@
++"""Endpoints REST para que un administrador gestione las cuentas (RF-18 de la ERS)."""
++
++from fastapi import APIRouter, Depends, Path, status
++from sqlalchemy.orm import Session
++
++from app import usuarios
++from app.database import get_db
++from app.models import Usuario
++from app.schemas import UsuarioOut, UsuarioUpdate
++from app.seguridad import solo_administrador, usuario_actual
++
++router = APIRouter(
++    prefix="/api/v1/usuarios",
++    tags=["Usuarios"],
++    dependencies=[Depends(solo_administrador)],
++)
++
++
++@router.get("", response_model=list[UsuarioOut], summary="Listar cuentas")
++def listar_usuarios(db: Session = Depends(get_db)) -> list[UsuarioOut]:
++    """Retorna las cuentas, primero las que esperan aprobación."""
++    return [UsuarioOut.model_validate(usuario) for usuario in usuarios.listar_usuarios(db)]
++
++
++@router.patch("/{id}", response_model=UsuarioOut, summary="Cambiar rol y estado")
++def actualizar_usuario(
++    payload: UsuarioUpdate,
++    id: int = Path(..., ge=1),
++    administrador: Usuario = Depends(usuario_actual),
++    db: Session = Depends(get_db),
++) -> UsuarioOut:
++    """Aprueba, desactiva o cambia el rol de otra cuenta y cierra sus sesiones."""
++    return UsuarioOut.model_validate(usuarios.actualizar_usuario(db, id, payload, administrador))
++
++
++@router.delete("/{id}", status_code=status.HTTP_204_NO_CONTENT, summary="Eliminar una cuenta")
++def eliminar_usuario(
++    id: int = Path(..., ge=1),
++    administrador: Usuario = Depends(usuario_actual),
++    db: Session = Depends(get_db),
++) -> None:
++    """Elimina otra cuenta y sus sesiones."""
++    usuarios.eliminar_usuario(db, id, administrador)
+--- anterior/backend/app/schemas.py
++++ actual/backend/app/schemas.py
+@@ -5,6 +5,8 @@
+ from pydantic import BaseModel, ConfigDict, Field, field_validator
+ 
+ from app.models import EstadoPedido, Rol
++
++PRECIO_MAXIMO = 99_999_999
+ 
+ 
+ class ErrorDetail(BaseModel):
+@@ -37,6 +39,30 @@
+         return value.strip()
+ 
+ 
++class RegistroIn(LoginIn):
++    """Datos para solicitar una cuenta; las reglas de negocio están en usuarios.py."""
++
++
++class UsuarioOut(BaseModel):
++    """Cuenta de usuario; nunca incluye la clave ni su hash."""
++
++    model_config = ConfigDict(from_attributes=True)
++
++    id: int
++    nombre: str
++    rol: Rol
++    activo: bool
++
++
++class UsuarioUpdate(BaseModel):
++    """Rol y estado que un administrador asigna a una cuenta."""
++
++    model_config = ConfigDict(extra="forbid")
++
++    rol: Rol
++    activo: bool
++
++
+ class SesionOut(BaseModel):
+     """Sesión creada: token temporal y rol del usuario."""
+ 
+@@ -61,15 +87,20 @@
+     actualizado_en: datetime
+ 
+ 
+-class ProductoCreate(BaseModel):
+-    """Payload para registrar un producto del catálogo (RF-05 de la ERS)."""
++class ProductoUpdate(BaseModel):
++    """Datos editables de un producto (RF-06 de la ERS); la disponibilidad se cambia aparte."""
+ 
+     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+ 
+     nombre: str = Field(..., min_length=1, max_length=100)
+     descripcion: str = Field(default="", max_length=300)
+     categoria: str = Field(..., min_length=1, max_length=60)
+-    precio_unitario: float = Field(..., gt=0, allow_inf_nan=False)
++    precio_unitario: float = Field(..., gt=0, le=PRECIO_MAXIMO, allow_inf_nan=False)
++
++
++class ProductoCreate(ProductoUpdate):
++    """Payload para registrar un producto del catálogo (RF-05 de la ERS)."""
++
+     disponible: bool = True
+ 
+ 
+--- anterior/backend/app/seguridad.py
++++ actual/backend/app/seguridad.py
+@@ -95,6 +95,12 @@
+         )
+ 
+     limite_intentos.limpiar(nombre)
++    if not usuario.activo:
++        raise CafeOrdenError(
++            code="CUENTA_INACTIVA",
++            message="Tu cuenta espera la aprobación de un administrador.",
++            status_code=status.HTTP_403_FORBIDDEN,
++        )
+     ahora = int(time.time())
+     db.execute(delete(Sesion).where(Sesion.expira_en <= ahora))
+     token = secrets.token_urlsafe(32)
+@@ -132,7 +138,11 @@
+     usuario = db.scalar(
+         select(Usuario)
+         .join(Sesion, Sesion.usuario_id == Usuario.id)
+-        .where(Sesion.token_hash == _hash_token(token), Sesion.expira_en > int(time.time()))
++        .where(
++            Sesion.token_hash == _hash_token(token),
++            Sesion.expira_en > int(time.time()),
++            Usuario.activo.is_(True),
++        )
+     )
+     if usuario is None:
+         raise _no_autenticado()
+--- anterior/backend/app/services.py
++++ actual/backend/app/services.py
+@@ -8,7 +8,7 @@
+ 
+ from app.exceptions import DomainError, NotFoundError
+ from app.models import EstadoPedido, Pedido, PedidoItem, Producto, utc_now
+-from app.schemas import ErrorDetail, PedidoCreate, ProductoCreate
++from app.schemas import ErrorDetail, PedidoCreate, ProductoCreate, ProductoUpdate
+ 
+ # Máquina de estados estrictamente secuencial (RF-04)
+ TRANSICIONES_VALIDAS: dict[EstadoPedido, EstadoPedido | None] = {
+@@ -80,24 +80,79 @@
+     )
+ 
+ 
+-def crear_producto(db: Session, payload: ProductoCreate) -> Producto:
+-    """Registra un producto con nombre único en el catálogo (RF-05 de la ERS)."""
+-    existente = db.scalar(
+-        select(Producto.id).where(func.lower(Producto.nombre) == func.lower(payload.nombre))
+-    )
+-    if existente is not None:
+-        raise _error_producto_duplicado(payload.nombre)
+-
+-    producto = Producto(**payload.model_dump())
+-    db.add(producto)
++def _exigir_nombre_libre(db: Session, nombre: str, excepto_id: int | None = None) -> None:
++    """Compara en Python porque lower() de SQLite no reconoce tildes ni eñes."""
++    for producto_id, existente in db.execute(select(Producto.id, Producto.nombre)):
++        if producto_id != excepto_id and existente.casefold() == nombre.casefold():
++            raise _error_producto_duplicado(nombre)
++
++
++def _obtener_producto(db: Session, producto_id: int) -> Producto:
++    producto = db.get(Producto, producto_id)
++    if producto is None:
++        raise NotFoundError(
++            code="PRODUCTO_NO_ENCONTRADO",
++            message=f"No existe un producto con id {producto_id}.",
++            details=[ErrorDetail(field="id", reason=f"Producto id={producto_id} no encontrado.")],
++        )
++    return producto
++
++
++def _guardar_producto(db: Session, producto: Producto) -> Producto:
++    nombre = producto.nombre
+     try:
+         db.commit()
+     except IntegrityError as exc:
+-        # Otra solicitud registró el mismo nombre entre la consulta y el INSERT.
++        # Otra solicitud guardó el mismo nombre después de la comprobación previa.
+         db.rollback()
+-        raise _error_producto_duplicado(payload.nombre) from exc
++        raise _error_producto_duplicado(nombre) from exc
+     db.refresh(producto)
+     return producto
++
++
++def crear_producto(db: Session, payload: ProductoCreate) -> Producto:
++    """Registra un producto con nombre único en el catálogo (RF-05 de la ERS)."""
++    _exigir_nombre_libre(db, payload.nombre)
++    producto = Producto(**payload.model_dump())
++    db.add(producto)
++    return _guardar_producto(db, producto)
++
++
++def editar_producto(db: Session, producto_id: int, payload: ProductoUpdate) -> Producto:
++    """Cambia los datos de un producto (RF-06 de la ERS).
++
++    Los pedidos anteriores no cambian: guardan su propia copia del nombre y del precio.
++    """
++    producto = _obtener_producto(db, producto_id)
++    _exigir_nombre_libre(db, payload.nombre, excepto_id=producto_id)
++    for campo, valor in payload.model_dump().items():
++        setattr(producto, campo, valor)
++    return _guardar_producto(db, producto)
++
++
++def _error_producto_con_pedidos(nombre: str) -> DomainError:
++    return DomainError(
++        code="PRODUCTO_CON_PEDIDOS",
++        message=(
++            f"'{nombre}' aparece en pedidos registrados y no se puede eliminar. "
++            "Márcalo como agotado para dejar de venderlo."
++        ),
++    )
++
++
++def eliminar_producto(db: Session, producto_id: int) -> None:
++    """Borra un producto solo si ningún pedido lo usa, para conservar el historial."""
++    producto = _obtener_producto(db, producto_id)
++    nombre = producto.nombre
++    if db.scalar(select(PedidoItem.id).where(PedidoItem.producto_id == producto_id).limit(1)):
++        raise _error_producto_con_pedidos(nombre)
++    db.delete(producto)
++    try:
++        db.commit()
++    except IntegrityError as exc:
++        # Un pedido con este producto entró después de la comprobación: la clave foránea lo protege.
++        db.rollback()
++        raise _error_producto_con_pedidos(nombre) from exc
+ 
+ 
+ def actualizar_disponibilidad_producto(
+@@ -106,14 +161,7 @@
+     disponible: bool,
+ ) -> Producto:
+     """Actualiza el estado de disponibilidad de un producto (RF-02)."""
+-    producto = db.get(Producto, producto_id)
+-    if producto is None:
+-        raise NotFoundError(
+-            code="PRODUCTO_NO_ENCONTRADO",
+-            message=f"No existe un producto con id {producto_id}.",
+-            details=[ErrorDetail(field="id", reason=f"Producto id={producto_id} no encontrado.")],
+-        )
+-
++    producto = _obtener_producto(db, producto_id)
+     producto.disponible = disponible
+     producto.actualizado_en = utc_now()
+     db.commit()
+--- anterior/backend/app/usuarios.py
++++ actual/backend/app/usuarios.py
+@@ -1,55 +1,152 @@
+-"""Administración de usuarios por consola: la clave se pide oculta y nunca queda en el código.
++"""Cuentas de usuario: registro, aprobación y administración por consola.
+ 
+-Uso, desde la carpeta backend:
++La clave se pide oculta y nunca queda en el código. Uso, desde la carpeta backend:
+     python -m app.usuarios crear lina --rol ADMINISTRADOR
+     python -m app.usuarios clave lina
+ """
+ 
+ import argparse
++import re
+ from getpass import getpass
+ 
+-from sqlalchemy import delete, select
++from sqlalchemy import delete, func, select
++from sqlalchemy.exc import IntegrityError
+ from sqlalchemy.orm import Session
+ 
+ from app.database import SessionLocal, init_db
++from app.exceptions import CafeOrdenError, DomainError, NotFoundError
+ from app.models import Rol, Sesion, Usuario
++from app.schemas import ErrorDetail, UsuarioUpdate
+ from app.seguridad import cifrar_clave
+ 
+ CLAVE_MINIMA = 10
+ CLAVE_MAXIMA = 128
++CARACTERES_DISTINTOS = 5
++MAXIMO_INACTIVOS = 50
++_NOMBRE_VALIDO = re.compile(r"[a-z0-9][a-z0-9._-]{2,49}")
+ 
+ 
+-def _validar_clave(clave: str) -> None:
++def _dato_invalido(campo: str, mensaje: str) -> DomainError:
++    return DomainError(
++        code="DATO_INVALIDO",
++        message=mensaje,
++        details=[ErrorDetail(field=campo, reason="No cumple las reglas de la cuenta.")],
++    )
++
++
++def _validar_nombre(nombre: str) -> str:
++    nombre = nombre.strip().lower()
++    if not _NOMBRE_VALIDO.fullmatch(nombre):
++        raise _dato_invalido(
++            "usuario",
++            "El usuario debe tener de 3 a 50 letras sin tilde, números, puntos o guiones.",
++        )
++    return nombre
++
++
++def _validar_clave(clave: str, nombre: str) -> None:
+     if not CLAVE_MINIMA <= len(clave) <= CLAVE_MAXIMA:
+-        raise ValueError(f"La clave debe tener entre {CLAVE_MINIMA} y {CLAVE_MAXIMA} caracteres.")
++        raise _dato_invalido(
++            "clave", f"La clave debe tener entre {CLAVE_MINIMA} y {CLAVE_MAXIMA} caracteres."
++        )
++    if nombre in clave.lower():
++        raise _dato_invalido("clave", "La clave no puede contener el nombre de usuario.")
++    if len(set(clave)) < CARACTERES_DISTINTOS:
++        raise _dato_invalido(
++            "clave", f"La clave debe usar al menos {CARACTERES_DISTINTOS} caracteres distintos."
++        )
++
++
++def _usuario_duplicado(nombre: str) -> DomainError:
++    return DomainError(code="USUARIO_DUPLICADO", message=f"El usuario '{nombre}' ya existe.")
+ 
+ 
+ def _buscar(db: Session, nombre: str) -> Usuario | None:
+     return db.scalar(select(Usuario).where(Usuario.nombre == nombre))
+ 
+ 
+-def crear_usuario(db: Session, nombre: str, clave: str, rol: Rol) -> Usuario:
+-    """Crea un usuario; el nombre se guarda en minúsculas."""
+-    nombre = nombre.strip().lower()
+-    if not 1 <= len(nombre) <= 50:
+-        raise ValueError("El nombre de usuario debe tener entre 1 y 50 caracteres.")
+-    _validar_clave(clave)
++def crear_usuario(
++    db: Session, nombre: str, clave: str, rol: Rol, *, activo: bool = True
++) -> Usuario:
++    """Crea una cuenta con nombre único, guardado en minúsculas, y clave cifrada."""
++    nombre = _validar_nombre(nombre)
++    _validar_clave(clave, nombre)
+     if _buscar(db, nombre) is not None:
+-        raise ValueError(f"El usuario '{nombre}' ya existe.")
+-    usuario = Usuario(nombre=nombre, clave_hash=cifrar_clave(clave), rol=rol.value)
++        raise _usuario_duplicado(nombre)
++    usuario = Usuario(nombre=nombre, clave_hash=cifrar_clave(clave), rol=rol.value, activo=activo)
+     db.add(usuario)
++    try:
++        db.commit()
++    except IntegrityError as exc:
++        db.rollback()
++        raise _usuario_duplicado(nombre) from exc
++    return usuario
++
++
++def registrar_usuario(db: Session, nombre: str, clave: str) -> Usuario:
++    """Registro público: nace OPERATIVO e inactiva hasta que un administrador la apruebe."""
++    inactivos = db.scalar(select(func.count(Usuario.id)).where(Usuario.activo.is_(False))) or 0
++    if inactivos >= MAXIMO_INACTIVOS:
++        raise DomainError(
++            code="REGISTRO_LLENO",
++            message="Hay demasiadas cuentas sin aprobar. Avisa a un administrador.",
++        )
++    return crear_usuario(db, nombre, clave, Rol.OPERATIVO, activo=False)
++
++
++def listar_usuarios(db: Session) -> list[Usuario]:
++    """Lista las cuentas; primero las que esperan aprobación."""
++    return list(db.scalars(select(Usuario).order_by(Usuario.activo, Usuario.nombre)))
++
++
++def _obtener_ajeno(db: Session, usuario_id: int, administrador: Usuario) -> Usuario:
++    """Impide que un administrador se bloquee solo y deje el sistema sin quien lo administre."""
++    if usuario_id == administrador.id:
++        raise DomainError(
++            code="CUENTA_PROPIA", message="No puedes cambiar ni eliminar tu propia cuenta."
++        )
++    usuario = db.get(Usuario, usuario_id)
++    if usuario is None:
++        raise NotFoundError(
++            code="USUARIO_NO_ENCONTRADO", message=f"No existe un usuario con id {usuario_id}."
++        )
++    return usuario
++
++
++def _cerrar_sesiones(db: Session, usuario: Usuario) -> None:
++    db.execute(delete(Sesion).where(Sesion.usuario_id == usuario.id))
++
++
++def actualizar_usuario(
++    db: Session, usuario_id: int, cambios: UsuarioUpdate, administrador: Usuario
++) -> Usuario:
++    """Cambia rol y estado, y cierra las sesiones abiertas para que el cambio rija de inmediato."""
++    usuario = _obtener_ajeno(db, usuario_id, administrador)
++    usuario.rol = cambios.rol.value
++    usuario.activo = cambios.activo
++    _cerrar_sesiones(db, usuario)
+     db.commit()
+     return usuario
++
++
++def eliminar_usuario(db: Session, usuario_id: int, administrador: Usuario) -> None:
++    """Elimina una cuenta y sus sesiones."""
++    usuario = _obtener_ajeno(db, usuario_id, administrador)
++    _cerrar_sesiones(db, usuario)
++    db.delete(usuario)
++    db.commit()
+ 
+ 
+ def cambiar_clave(db: Session, nombre: str, clave: str) -> None:
+     """Cambia la clave y cierra todas las sesiones abiertas del usuario."""
+     usuario = _buscar(db, nombre.strip().lower())
+     if usuario is None:
+-        raise ValueError(f"No existe el usuario '{nombre}'.")
+-    _validar_clave(clave)
++        raise NotFoundError(
++            code="USUARIO_NO_ENCONTRADO", message=f"No existe el usuario '{nombre}'."
++        )
++    _validar_clave(clave, usuario.nombre)
+     usuario.clave_hash = cifrar_clave(clave)
+-    db.execute(delete(Sesion).where(Sesion.usuario_id == usuario.id))
++    _cerrar_sesiones(db, usuario)
+     db.commit()
+ 
+ 
+@@ -73,8 +170,8 @@
+                 crear_usuario(db, args.nombre, clave, Rol(args.rol))
+             else:
+                 cambiar_clave(db, args.nombre, clave)
+-    except ValueError as exc:
+-        parser.error(str(exc))
++    except CafeOrdenError as exc:
++        parser.error(exc.message)
+     print("Listo.")
+ 
+ 
+--- anterior/backend/pyproject.toml
++++ actual/backend/pyproject.toml
+@@ -1,6 +1,6 @@
+ [project]
+ name = "cafeorden-backend"
+-version = "1.0.0"
++version = "1.1.0"
+ description = "Backend Core REST API para CaféOrden (FastAPI + SQLAlchemy + Pydantic v2)"
+ requires-python = ">=3.11"
+ dependencies = [
+--- anterior/backend/tests/test_auth.py
++++ actual/backend/tests/test_auth.py
+@@ -19,6 +19,11 @@
+ RUTAS = [
+     ("POST", "/api/v1/productos", PRODUCTO, "ADMINISTRADOR", 201),
+     ("PATCH", "/api/v1/productos/1/disponibilidad", {"disponible": False}, "ADMINISTRADOR", 200),
++    ("PUT", "/api/v1/productos/1", PRODUCTO, "ADMINISTRADOR", 200),
++    ("DELETE", "/api/v1/productos/2", None, "ADMINISTRADOR", 204),
++    ("GET", "/api/v1/usuarios", None, "ADMINISTRADOR", 200),
++    ("PATCH", "/api/v1/usuarios/2", {"rol": "OPERATIVO", "activo": True}, "ADMINISTRADOR", 200),
++    ("DELETE", "/api/v1/usuarios/2", None, "ADMINISTRADOR", 204),
+     ("PATCH", "/api/v1/pedidos/1/estado", AVANCE, "OPERATIVO", 200),
+ ]
+ 
+@@ -66,7 +71,7 @@
+     client_con_seguridad: TestClient,
+     metodo: str,
+     ruta: str,
+-    cuerpo: dict[str, object],
++    cuerpo: dict[str, object] | None,
+     rol: str,
+     esperado: int,
+ ) -> None:
+@@ -121,11 +126,3 @@
+     token = _cabecera(client_con_seguridad, "admin")["Authorization"].split()[1]
+     assert CLAVE not in db_session.scalars(select(Usuario.clave_hash)).first()
+     assert db_session.scalars(select(Sesion.token_hash)).first() != token
+-
+-
+-def test_crear_usuario_rechaza_clave_corta_y_repetido(db_session: Session) -> None:
+-    """Validaciones de la herramienta de consola."""
+-    with pytest.raises(ValueError, match="clave"):
+-        crear_usuario(db_session, "nuevo", "corta", Rol.OPERATIVO)
+-    with pytest.raises(ValueError, match="ya existe"):
+-        crear_usuario(db_session, "ADMIN", CLAVE, Rol.OPERATIVO)
+--- /dev/null
++++ actual/backend/tests/test_contrato.py
+@@ -0,0 +1,35 @@
++"""El contrato publicado y la API implementada deben describir las mismas rutas."""
++
++from pathlib import Path
++
++import yaml
++from fastapi.testclient import TestClient
++
++from app import services
++from app.main import create_app
++
++CONTRATO = Path(__file__).resolve().parents[2] / "docs" / "openapi.yaml"
++METODOS = {"get", "post", "put", "patch", "delete"}
++
++
++def _rutas(documento: dict) -> set[tuple[str, str]]:
++    return {(r, m) for r, ops in documento["paths"].items() for m in ops if m in METODOS}
++
++
++def test_openapi_yaml_coincide_con_la_api() -> None:
++    """Evita que la documentación se quede atrás cuando se agrega un endpoint."""
++    publicado = yaml.safe_load(CONTRATO.read_text(encoding="utf-8"))
++    assert _rutas(publicado) == _rutas(create_app(use_lifespan=False).openapi())
++
++
++def test_error_inesperado_no_expone_detalles(client: TestClient, monkeypatch) -> None:
++    """Un fallo interno responde con el formato común y sin información técnica."""
++
++    def fallar(*_args: object, **_kwargs: object) -> None:
++        raise RuntimeError("clave secreta de la base de datos")
++
++    monkeypatch.setattr(services, "listar_productos", fallar)
++    sin_propagar = TestClient(client.app, raise_server_exceptions=False)
++    resp = sin_propagar.get("/api/v1/productos")
++    assert (resp.status_code, resp.json()["code"]) == (500, "ERROR_INTERNO")
++    assert "secreta" not in resp.text
+--- anterior/backend/tests/test_productos.py
++++ actual/backend/tests/test_productos.py
+@@ -2,8 +2,11 @@
+ 
+ import pytest
+ from fastapi.testclient import TestClient
++from sqlalchemy import delete
++from sqlalchemy.exc import IntegrityError
+ from sqlalchemy.orm import Session
+ 
++from app.models import Producto
+ from app.seed import seed_productos
+ 
+ 
+@@ -115,3 +118,84 @@
+     response = client.post("/api/v1/productos", json={**PRODUCTO_NUEVO, **cambio})
+     assert response.status_code == 422
+     assert response.json()["code"] == "VALIDACION_ENTRADA"
++
++
++EDICION = {
++    "nombre": "Latte de Vainilla",
++    "descripcion": "Receta nueva.",
++    "categoria": "Bebidas Calientes",
++    "precio_unitario": 9800,
++}
++
++
++def test_ers_rf06_editar_producto_sin_tocar_disponibilidad(client: TestClient) -> None:
++    """RF-06 (ERS): editar guarda los datos y no cambia si está agotado."""
++    client.patch("/api/v1/productos/3/disponibilidad", json={"disponible": False})
++    assert client.put("/api/v1/productos/3", json=EDICION).status_code == 200
++
++    guardado = next(p for p in client.get("/api/v1/productos").json() if p["id"] == 3)
++    assert EDICION.items() <= guardado.items()
++    assert guardado["disponible"] is False
++
++
++def test_ers_rf06_editar_conserva_su_nombre_pero_no_toma_el_de_otro(client: TestClient) -> None:
++    """RF-06 (ERS): el duplicado se compara con los demás, no consigo mismo, y con tildes."""
++    propio = {**EDICION, "nombre": "LATTE VAINILLA"}
++    assert client.put("/api/v1/productos/3", json=propio).status_code == 200
++    ajeno = client.put("/api/v1/productos/3", json={**EDICION, "nombre": "CAFÉ AMERICANO"})
++    assert ajeno.json()["code"] == "PRODUCTO_DUPLICADO"
++
++
++@pytest.mark.parametrize(
++    "cambio", [{"nombre": " "}, {"precio_unitario": 0}, {"precio_unitario": 1e12}]
++)
++def test_ers_rf06_editar_rechaza_datos_invalidos(
++    client: TestClient, cambio: dict[str, object]
++) -> None:
++    """RF-06 (ERS): mismas reglas que al registrar."""
++    assert client.put("/api/v1/productos/3", json={**EDICION, **cambio}).status_code == 422
++
++
++def test_editar_no_altera_pedidos_anteriores(client: TestClient) -> None:
++    """El pedido conserva el nombre y el precio con los que se vendió."""
++    pedido = {"cliente_nombre": "Ana", "items": [{"producto_id": 3, "cantidad": 2}]}
++    antes = client.post("/api/v1/pedidos", json=pedido).json()
++    client.put("/api/v1/productos/3", json=EDICION)
++    despues = client.get("/api/v1/pedidos", params={"id": antes["id"]}).json()[0]
++    assert (despues["items"], despues["total"]) == (antes["items"], 18000)
++
++
++def test_eliminar_producto_sin_pedidos(client: TestClient) -> None:
++    """El producto desaparece del catálogo y un segundo intento responde 404."""
++    assert client.delete("/api/v1/productos/3").status_code == 204
++    assert 3 not in [p["id"] for p in client.get("/api/v1/productos").json()]
++    assert client.delete("/api/v1/productos/3").status_code == 404
++    assert client.put("/api/v1/productos/3", json=EDICION).status_code == 404
++
++
++def test_no_elimina_producto_con_pedidos(client: TestClient) -> None:
++    """La integridad del historial tiene prioridad sobre el borrado."""
++    pedido = {"cliente_nombre": "Ana", "items": [{"producto_id": 3, "cantidad": 1}]}
++    client.post("/api/v1/pedidos", json=pedido)
++    resp = client.delete("/api/v1/productos/3")
++    assert (resp.status_code, resp.json()["code"]) == (400, "PRODUCTO_CON_PEDIDOS")
++    assert 3 in [p["id"] for p in client.get("/api/v1/productos").json()]
++
++
++def test_base_de_datos_impide_dejar_items_huerfanos(
++    client: TestClient, db_session: Session
++) -> None:
++    """Aunque se salte la regla de negocio, la clave foránea rechaza el borrado."""
++    pedido = {"cliente_nombre": "Ana", "items": [{"producto_id": 3, "cantidad": 1}]}
++    client.post("/api/v1/pedidos", json=pedido)
++    with pytest.raises(IntegrityError):
++        db_session.execute(delete(Producto).where(Producto.id == 3))
++    db_session.rollback()
++
++
++def test_texto_con_sql_se_guarda_como_texto(client: TestClient) -> None:
++    """Las consultas van parametrizadas: un intento de inyección es solo un nombre raro."""
++    nombre = "x'); DROP TABLE productos;--"
++    client.post("/api/v1/productos", json={**PRODUCTO_NUEVO, "nombre": nombre})
++    client.get("/api/v1/productos", params={"categoria": "' OR '1'='1"})
++    assert nombre in [p["nombre"] for p in client.get("/api/v1/productos").json()]
+--- /dev/null
++++ actual/backend/tests/test_usuarios.py
+@@ -0,0 +1,160 @@
++"""Pruebas de registro, aprobación y administración de cuentas (RF-18 de la ERS)."""
++
++import sqlite3
++from pathlib import Path
++
++import pytest
++from fastapi.testclient import TestClient
++from sqlalchemy import select
++from sqlalchemy.orm import Session
++
++from app import usuarios
++from app.database import build_engine, init_db
++from app.exceptions import DomainError
++from app.models import Rol, Usuario
++
++CLAVE = "clave-solo-para-pruebas"
++REGISTRO = "/api/v1/auth/registro"
++LOGIN = "/api/v1/auth/login"
++
++
++@pytest.fixture()
++def admin(client_con_seguridad: TestClient, db_session: Session) -> dict[str, str]:
++    """Cabecera de un administrador con sesión abierta."""
++    usuarios.crear_usuario(db_session, "jefa", CLAVE, Rol.ADMINISTRADOR)
++    return _entrar(client_con_seguridad, "jefa")
++
++
++def _entrar(api: TestClient, nombre: str) -> dict[str, str]:
++    token = api.post(LOGIN, json={"usuario": nombre, "clave": CLAVE}).json()["token"]
++    return {"Authorization": f"Bearer {token}"}
++
++
++def _registrar(api: TestClient, nombre: str) -> dict:
++    return api.post(REGISTRO, json={"usuario": nombre, "clave": CLAVE}).json()
++
++
++def test_cuenta_nueva_no_entra_hasta_ser_aprobada(
++    client_con_seguridad: TestClient, admin: dict[str, str]
++) -> None:
++    """El registro público no da acceso: hace falta la aprobación del administrador."""
++    api = client_con_seguridad
++    cuenta = _registrar(api, " Ana ")
++    assert (cuenta["nombre"], cuenta["rol"], cuenta["activo"]) == ("ana", "OPERATIVO", False)
++    credenciales = {"usuario": "ana", "clave": CLAVE}
++
++    rechazo = api.post(LOGIN, json=credenciales)
++    assert (rechazo.status_code, rechazo.json()["code"]) == (403, "CUENTA_INACTIVA")
++
++    cambio = {"rol": "OPERATIVO", "activo": True}
++    api.patch(f"/api/v1/usuarios/{cuenta['id']}", json=cambio, headers=admin)
++    assert api.post(LOGIN, json=credenciales).status_code == 200
++
++
++def test_registro_no_permite_elegir_rol(client_con_seguridad: TestClient) -> None:
++    """Enviar rol o estado en el registro se rechaza; nadie se nombra administrador."""
++    datos = {"usuario": "ana", "clave": CLAVE, "rol": "ADMINISTRADOR", "activo": True}
++    assert client_con_seguridad.post(REGISTRO, json=datos).status_code == 422
++
++
++def test_registro_rechaza_duplicados(client_con_seguridad: TestClient) -> None:
++    """El nombre es único sin distinguir mayúsculas."""
++    _registrar(client_con_seguridad, "ana")
++    assert _registrar(client_con_seguridad, "ANA")["code"] == "USUARIO_DUPLICADO"
++
++
++@pytest.mark.parametrize(
++    ("nombre", "clave"),
++    [
++        ("an", CLAVE),
++        ("ana maria", CLAVE),
++        ("ana' OR '1'='1", CLAVE),
++        ("ana", "corta"),
++        ("ana", "aaaaaaaaaaaa"),
++        ("mariana", "Mariana-2026"),
++    ],
++)
++def test_registro_rechaza_datos_invalidos(
++    client_con_seguridad: TestClient, nombre: str, clave: str
++) -> None:
++    """Nombre con formato inválido o clave débil."""
++    resp = client_con_seguridad.post(REGISTRO, json={"usuario": nombre, "clave": clave})
++    assert (resp.status_code, resp.json()["code"]) == (400, "DATO_INVALIDO")
++
++
++def test_registro_limita_cuentas_sin_aprobar(
++    client_con_seguridad: TestClient, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """Evita que alguien llene la base de datos con solicitudes."""
++    monkeypatch.setattr(usuarios, "MAXIMO_INACTIVOS", 1)
++    _registrar(client_con_seguridad, "ana")
++    assert _registrar(client_con_seguridad, "beto")["code"] == "REGISTRO_LLENO"
++
++
++def test_desactivar_o_cambiar_rol_corta_la_sesion(
++    client_con_seguridad: TestClient, db_session: Session, admin: dict[str, str]
++) -> None:
++    """El cambio rige de inmediato, sin esperar a que venza el token."""
++    api = client_con_seguridad
++    otra = usuarios.crear_usuario(db_session, "beto", CLAVE, Rol.ADMINISTRADOR)
++    sesion = _entrar(api, "beto")
++    assert api.get("/api/v1/usuarios", headers=sesion).status_code == 200
++
++    cambio = {"rol": "ADMINISTRADOR", "activo": False}
++    api.patch(f"/api/v1/usuarios/{otra.id}", json=cambio, headers=admin)
++    assert api.get("/api/v1/usuarios", headers=sesion).status_code == 401
++
++
++def test_administrador_no_puede_bloquearse_solo(
++    client_con_seguridad: TestClient, admin: dict[str, str], db_session: Session
++) -> None:
++    """Siempre queda al menos la cuenta que está administrando."""
++    propia = db_session.scalar(select(Usuario.id).where(Usuario.nombre == "jefa"))
++    ruta = f"/api/v1/usuarios/{propia}"
++    cambio = {"rol": "OPERATIVO", "activo": False}
++    respuestas = [
++        client_con_seguridad.patch(ruta, json=cambio, headers=admin),
++        client_con_seguridad.delete(ruta, headers=admin),
++    ]
++    assert [r.json()["code"] for r in respuestas] == ["CUENTA_PROPIA"] * 2
++
++
++def test_eliminar_usuario_y_respuesta_sin_hash(
++    client_con_seguridad: TestClient, admin: dict[str, str]
++) -> None:
++    """Una cuenta con sesiones se puede eliminar; la lista nunca expone la clave."""
++    api = client_con_seguridad
++    cuenta = _registrar(api, "ana")
++    lista = api.get("/api/v1/usuarios", headers=admin).json()
++    assert [set(u) for u in lista] == [{"id", "nombre", "rol", "activo"}] * 2
++
++    ruta = f"/api/v1/usuarios/{cuenta['id']}"
++    assert api.delete(ruta, headers=admin).status_code == 204
++    assert api.delete(ruta, headers=admin).status_code == 404
++
++
++def test_cambiar_clave_valida_la_nueva(db_session: Session) -> None:
++    """La consola aplica las mismas reglas que el registro."""
++    usuarios.crear_usuario(db_session, "ana", CLAVE, Rol.OPERATIVO)
++    with pytest.raises(DomainError, match="caracteres"):
++        usuarios.cambiar_clave(db_session, "ana", "corta")
++
++
++def test_migracion_conserva_cuentas_anteriores(tmp_path: Path) -> None:
++    """Una base sin la columna `activo` se actualiza sin perder ni bloquear usuarios."""
++    archivo = tmp_path / "anterior.db"
++    with sqlite3.connect(archivo) as conexion:
++        conexion.execute(
++            "CREATE TABLE usuarios (id INTEGER PRIMARY KEY, nombre VARCHAR(50) NOT NULL UNIQUE,"
++            " clave_hash VARCHAR(200) NOT NULL, rol VARCHAR(20) NOT NULL)"
++        )
++        conexion.execute("INSERT INTO usuarios VALUES (1, 'lina', 'x$y', 'ADMINISTRADOR')")
++
++    motor = build_engine(f"sqlite:///{archivo}")
++    init_db(motor)
++    init_db(motor)
++
++    with Session(motor) as db:
++        lina = db.scalars(select(Usuario)).one()
++        assert (lina.nombre, lina.activo) == ("lina", True)
++    motor.dispose()
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/model/ProductoNuevo.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/model/ProductoNuevo.java
+@@ -4,12 +4,15 @@
+ import java.math.BigDecimal;
+ 
+ /**
+- * Datos para registrar un producto, según ProductoCreate de docs/openapi.yaml (RF-05 de la ERS).
++ * Datos de un producto para registrarlo o editarlo (RF-05 y RF-06 de la ERS).
++ *
++ * @param disponible disponibilidad inicial; null al editar, porque se cambia con otra operación
++ *     y Gson omite los campos nulos
+  */
+ public record ProductoNuevo(
+         String nombre,
+         String descripcion,
+         String categoria,
+         @SerializedName("precio_unitario") BigDecimal precioUnitario,
+-        boolean disponible) {
++        Boolean disponible) {
+ }
+--- /dev/null
++++ actual/desktop/src/main/java/com/cafeorden/desktop/model/Usuario.java
+@@ -0,0 +1,7 @@
++package com.cafeorden.desktop.model;
++
++/**
++ * Cuenta de usuario según el contrato de la API; nunca incluye la clave (RF-18 de la ERS).
++ */
++public record Usuario(int id, String nombre, Rol rol, boolean activo) {
++}
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/service/CafeOrdenApiClient.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/service/CafeOrdenApiClient.java
+@@ -5,7 +5,9 @@
+ import com.cafeorden.desktop.model.Pedido;
+ import com.cafeorden.desktop.model.Producto;
+ import com.cafeorden.desktop.model.ProductoNuevo;
++import com.cafeorden.desktop.model.Rol;
+ import com.cafeorden.desktop.model.Sesion;
++import com.cafeorden.desktop.model.Usuario;
+ import com.google.gson.Gson;
+ import com.google.gson.JsonSyntaxException;
+ import com.google.gson.reflect.TypeToken;
+@@ -28,6 +30,7 @@
+ public class CafeOrdenApiClient {
+     private static final Duration TIMEOUT = Duration.ofSeconds(8);
+     private static final Type PRODUCTO_LIST_TYPE = new TypeToken<List<Producto>>() { }.getType();
++    private static final Type USUARIO_LIST_TYPE = new TypeToken<List<Usuario>>() { }.getType();
+     private static final Type PEDIDO_LIST_TYPE = new TypeToken<List<Pedido>>() { }.getType();
+ 
+     private final String baseUrl;
+@@ -89,6 +92,13 @@
+         return gson.fromJson(execute(request).body(), Sesion.class);
+     }
+ 
++    void registrarUsuario(String usuario, String clave) throws ApiException {
++        execute(nuevaSolicitud("/api/v1/auth/registro")
++                .POST(HttpRequest.BodyPublishers.ofString(
++                        gson.toJson(Map.of("usuario", usuario, "clave", clave))))
++                .build());
++    }
++
+     void cerrarSesion() throws ApiException {
+         execute(nuevaSolicitud("/api/v1/auth/logout")
+                 .POST(HttpRequest.BodyPublishers.noBody())
+@@ -134,6 +144,69 @@
+ 
+         HttpResponse<String> response = execute(request);
+         return gson.fromJson(response.body(), Producto.class);
++    }
++
++    /**
++     * Cambia nombre, descripción, categoría y precio de un producto (RF-06 de la ERS).
++     *
++     * @param productoId identificador del producto
++     * @param datos datos ya validados, sin disponibilidad
++     * @return producto actualizado
++     * @throws ApiException ante nombre duplicado, error HTTP o de red
++     */
++    public Producto editarProducto(int productoId, ProductoNuevo datos) throws ApiException {
++        HttpRequest request = nuevaSolicitud("/api/v1/productos/" + productoId)
++                .PUT(HttpRequest.BodyPublishers.ofString(gson.toJson(datos)))
++                .build();
++        return gson.fromJson(execute(request).body(), Producto.class);
++    }
++
++    /**
++     * Elimina un producto que no aparezca en ningún pedido.
++     *
++     * @param productoId identificador del producto
++     * @throws ApiException si tiene pedidos, ya no existe o hay un error HTTP o de red
++     */
++    public void eliminarProducto(int productoId) throws ApiException {
++        execute(nuevaSolicitud("/api/v1/productos/" + productoId).DELETE().build());
++    }
++
++    /**
++     * Lista las cuentas de usuario; exige rol administrador.
++     *
++     * @return cuentas, primero las que esperan aprobación
++     * @throws ApiException ante error HTTP o de red
++     */
++    public List<Usuario> listarUsuarios() throws ApiException {
++        HttpRequest request = nuevaSolicitud("/api/v1/usuarios").GET().build();
++        return gson.fromJson(execute(request).body(), USUARIO_LIST_TYPE);
++    }
++
++    /**
++     * Cambia el rol y el estado de otra cuenta; la API cierra sus sesiones.
++     *
++     * @param usuarioId identificador de la cuenta
++     * @param rol rol asignado
++     * @param activo si la cuenta puede entrar
++     * @return cuenta actualizada
++     * @throws ApiException ante error HTTP o de red
++     */
++    public Usuario actualizarUsuario(int usuarioId, Rol rol, boolean activo) throws ApiException {
++        String body = gson.toJson(Map.of("rol", rol, "activo", activo));
++        HttpRequest request = nuevaSolicitud("/api/v1/usuarios/" + usuarioId)
++                .method("PATCH", HttpRequest.BodyPublishers.ofString(body))
++                .build();
++        return gson.fromJson(execute(request).body(), Usuario.class);
++    }
++
++    /**
++     * Elimina otra cuenta y sus sesiones.
++     *
++     * @param usuarioId identificador de la cuenta
++     * @throws ApiException ante error HTTP o de red
++     */
++    public void eliminarUsuario(int usuarioId) throws ApiException {
++        execute(nuevaSolicitud("/api/v1/usuarios/" + usuarioId).DELETE().build());
+     }
+ 
+     /**
+--- /dev/null
++++ actual/desktop/src/main/java/com/cafeorden/desktop/service/CredencialesValidator.java
+@@ -0,0 +1,44 @@
++package com.cafeorden.desktop.service;
++
++import java.util.Locale;
++import java.util.regex.Pattern;
++
++/**
++ * Revisa el formulario de registro con las mismas reglas de backend/app/usuarios.py.
++ */
++public final class CredencialesValidator {
++    private static final Pattern NOMBRE = Pattern.compile("[a-z0-9][a-z0-9._-]{2,49}");
++    private static final int CLAVE_MINIMA = 10;
++    private static final int CLAVE_MAXIMA = 128;
++    private static final int CARACTERES_DISTINTOS = 5;
++
++    private CredencialesValidator() {
++    }
++
++    /**
++     * Comprueba los datos de una cuenta nueva.
++     *
++     * @param usuario nombre de usuario
++     * @param clave clave elegida
++     * @param repeticion clave escrita por segunda vez
++     * @throws IllegalArgumentException con un mensaje legible si algún dato no es válido
++     */
++    public static void validar(String usuario, String clave, String repeticion) {
++        String nombre = usuario.strip().toLowerCase(Locale.ROOT);
++        exigir(NOMBRE.matcher(nombre).matches(),
++                "Usuario: de 3 a 50 letras sin tilde, números, puntos o guiones.");
++        exigir(clave.length() >= CLAVE_MINIMA && clave.length() <= CLAVE_MAXIMA,
++                "La clave debe tener entre 10 y 128 caracteres.");
++        exigir(!clave.toLowerCase(Locale.ROOT).contains(nombre),
++                "La clave no puede contener el nombre de usuario.");
++        exigir(clave.chars().distinct().count() >= CARACTERES_DISTINTOS,
++                "La clave debe usar al menos 5 caracteres distintos.");
++        exigir(clave.equals(repeticion), "Las claves no coinciden.");
++    }
++
++    private static void exigir(boolean condicion, String mensaje) {
++        if (!condicion) {
++            throw new IllegalArgumentException(mensaje);
++        }
++    }
++}
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/service/PermissionPolicy.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/service/PermissionPolicy.java
+@@ -13,6 +13,10 @@
+         return rol == Rol.ADMINISTRADOR;
+     }
+ 
++    public static boolean puedeGestionarUsuarios(Rol rol) {
++        return rol == Rol.ADMINISTRADOR;
++    }
++
+     public static boolean puedeGestionarPedidos(Rol rol) {
+         return rol == Rol.OPERATIVO;
+     }
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/service/ProductoValidator.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/service/ProductoValidator.java
+@@ -11,6 +11,7 @@
+     private static final int MAX_NOMBRE = 100;
+     private static final int MAX_CATEGORIA = 60;
+     private static final int MAX_DESCRIPCION = 300;
++    private static final BigDecimal PRECIO_MAXIMO = new BigDecimal("99999999");
+     private static final Pattern PRECIO_COP =
+             Pattern.compile("(\\d{1,3}(\\.\\d{3})+|\\d{1,9})(,\\d{1,2})?");
+ 
+@@ -24,12 +25,12 @@
+      * @param descripcion descripción opcional
+      * @param categoria categoría del producto
+      * @param precio precio en formato colombiano, por ejemplo 8500, 8.500 u 8.500,50
+-     * @param disponible disponibilidad inicial
++     * @param disponible disponibilidad inicial, o null al editar
+      * @return datos listos para enviar
+      * @throws IllegalArgumentException con un mensaje legible si algún campo no es válido
+      */
+     public static ProductoNuevo validar(
+-            String nombre, String descripcion, String categoria, String precio, boolean disponible) {
++            String nombre, String descripcion, String categoria, String precio, Boolean disponible) {
+         return new ProductoNuevo(
+                 textoObligatorio("nombre", nombre, MAX_NOMBRE),
+                 textoConLimite("descripción", descripcion, MAX_DESCRIPCION),
+@@ -64,6 +65,9 @@
+         if (precio.signum() <= 0) {
+             throw new IllegalArgumentException("El precio debe ser mayor que cero.");
+         }
++        if (precio.compareTo(PRECIO_MAXIMO) > 0) {
++            throw new IllegalArgumentException("El precio no puede superar 99.999.999.");
++        }
+         return precio;
+     }
+ }
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/service/SessionService.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/service/SessionService.java
+@@ -35,6 +35,20 @@
+     }
+ 
+     /**
++     * Solicita una cuenta nueva; no abre sesión porque un administrador debe aprobarla.
++     *
++     * @param usuario nombre de usuario
++     * @param clave clave elegida; no se guarda
++     * @param repeticion clave escrita por segunda vez
++     * @throws ApiException si el nombre ya existe o no hay conexión
++     * @throws IllegalArgumentException si algún dato no es válido
++     */
++    public void registrar(String usuario, String clave, String repeticion) throws ApiException {
++        CredencialesValidator.validar(usuario, clave, repeticion);
++        apiClient.registrarUsuario(usuario.strip(), clave);
++    }
++
++    /**
+      * Olvida el token y pide a la API que lo invalide. Sin conexión, el token vence solo.
+      */
+     public void cerrarSesion() {
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/ui/Estilo.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/ui/Estilo.java
+@@ -43,6 +43,7 @@
+     static final Color TEXTO = new Color(0x261812);
+     static final Color TEXTO_SUAVE = new Color(0x6E5A4F);
+     static final Color ERROR = new Color(0xB42318);
++    static final Color EXITO = new Color(0x246A47);
+ 
+     private static final String FUENTE = elegirFuente();
+ 
+@@ -68,7 +69,7 @@
+         }
+         UIManager.put("Button.gradient", null);
+         UIManager.put("Button.background", CREMA);
+-        UIManager.put("Button.focus", CREMA);
++        UIManager.put("Button.focus", ACENTO);
+         UIManager.put("Button.border", BorderFactory.createEmptyBorder(9, 20, 9, 20));
+         UIManager.put("OptionPane.border", BorderFactory.createEmptyBorder(20, 24, 18, 24));
+         UIManager.put("OptionPane.messageForeground", TEXTO);
+@@ -115,10 +116,26 @@
+         columna.add(componente, c);
+     }
+ 
++    /**
++     * Evita que Swing interprete como HTML los datos que empiezan por "&lt;html&gt;", como el nombre
++     * que un cliente escribe en la web; podrían cargar imágenes externas o falsear la pantalla.
++     */
++    private static void mostrarComoTexto(JComponent componente) {
++        componente.putClientProperty("html.disable", Boolean.TRUE);
++    }
++
+     static JLabel mensajeError() {
+         JLabel mensaje = new JLabel(" ");
+         mensaje.setForeground(ERROR);
+         return mensaje;
++    }
++
++    /** Agrega una etiqueta y su campo, asociados para los lectores de pantalla. */
++    static void agregarCampo(JPanel columna, String texto, JComponent entrada, JComponent marco) {
++        JLabel etiqueta = new JLabel(texto);
++        etiqueta.setLabelFor(entrada);
++        agregar(columna, etiqueta, 14);
++        agregar(columna, marco, 5);
+     }
+ 
+     static JCheckBox casilla(String texto, boolean marcada) {
+@@ -137,10 +154,16 @@
+                 JButton flecha = new JButton(Icono.FLECHA);
+                 flecha.setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 8));
+                 flecha.setContentAreaFilled(false);
+-                flecha.setFocusable(false);
+                 return flecha;
+             }
++
++            @Override
++            public void configureArrowButton() {
++                super.configureArrowButton();
++                arrowButton.setFocusable(false);
++            }
+         });
++        mostrarComoTexto((JComponent) lista.getRenderer());
+         lista.setBackground(Color.WHITE);
+         lista.setBorder(BorderFactory.createCompoundBorder(
+                 BorderFactory.createLineBorder(BORDE), BorderFactory.createEmptyBorder(7, 8, 7, 0)));
+@@ -178,6 +201,7 @@
+ 
+         CeldaTabla(boolean encabezado) {
+             this.encabezado = encabezado;
++            mostrarComoTexto(this);
+         }
+ 
+         @Override
+--- /dev/null
++++ actual/desktop/src/main/java/com/cafeorden/desktop/ui/FormularioDialog.java
+@@ -0,0 +1,115 @@
++package com.cafeorden.desktop.ui;
++
++import java.awt.BorderLayout;
++import java.awt.Dialog;
++import java.awt.FlowLayout;
++import java.awt.Font;
++import java.awt.Window;
++import java.awt.event.KeyEvent;
++import java.util.concurrent.Callable;
++import javax.swing.JButton;
++import javax.swing.JComponent;
++import javax.swing.JDialog;
++import javax.swing.JPanel;
++import javax.swing.JTextArea;
++import javax.swing.KeyStroke;
++
++/**
++ * Diálogo que valida, envía a la API y solo se cierra si todo salió bien; así no se pierde lo escrito.
++ *
++ * @param <T> resultado de la operación
++ */
++abstract class FormularioDialog<T> {
++    protected final JPanel formulario = Estilo.columna();
++    private final String titulo;
++    private final String textoAceptar;
++    private final JTextArea mensaje = new JTextArea(2, 1);
++    private JDialog dialogo;
++    private JButton aceptar;
++    private JButton cancelar;
++    private T resultado;
++
++    FormularioDialog(String titulo, String textoAceptar) {
++        this.titulo = titulo;
++        this.textoAceptar = textoAceptar;
++        mensaje.setFont(Estilo.fuente(Font.PLAIN, 14));
++        mensaje.setForeground(Estilo.ERROR);
++        mensaje.setLineWrap(true);
++        mensaje.setWrapStyleWord(true);
++        mensaje.setEditable(false);
++        mensaje.setFocusable(false);
++    }
++
++    /**
++     * Lee y valida los campos en el hilo de la interfaz.
++     *
++     * @return operación de red lista para ejecutarse en segundo plano
++     * @throws IllegalArgumentException con un mensaje legible si algún campo no es válido
++     */
++    protected abstract Callable<T> prepararEnvio();
++
++    /** Muestra el formulario y devuelve el resultado, o null si se cancela. */
++    T mostrar(Window padre) {
++        dialogo = new JDialog(padre, "CaféOrden", Dialog.ModalityType.APPLICATION_MODAL);
++        dialogo.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
++        dialogo.setContentPane(crearContenido());
++        dialogo.pack();
++        dialogo.setResizable(false);
++        dialogo.setLocationRelativeTo(padre);
++        dialogo.setVisible(true);
++        return resultado;
++    }
++
++    private JPanel crearContenido() {
++        aceptar = Boton.principal(textoAceptar);
++        aceptar.addActionListener(e -> enviar());
++        cancelar = Boton.secundario("Cancelar");
++        cancelar.addActionListener(e -> dialogo.dispose());
++        JPanel botones = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
++        botones.add(cancelar);
++        botones.add(aceptar);
++        Estilo.agregar(formulario, mensaje, 8);
++        Estilo.agregar(formulario, botones, 10);
++
++        dialogo.getRootPane().setDefaultButton(aceptar);
++        dialogo.getRootPane().registerKeyboardAction(
++                e -> cancelar.doClick(),
++                KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
++                JComponent.WHEN_IN_FOCUSED_WINDOW);
++
++        JPanel contenido = new JPanel(new BorderLayout());
++        contenido.add(Estilo.encabezado(titulo), BorderLayout.NORTH);
++        contenido.add(formulario, BorderLayout.CENTER);
++        return contenido;
++    }
++
++    private void enviar() {
++        Callable<T> operacion;
++        try {
++            operacion = prepararEnvio();
++        } catch (IllegalArgumentException ex) {
++            mensaje.setText(ex.getMessage());
++            return;
++        }
++        ocupar(true);
++        mensaje.setText("");
++        Tarea.ejecutar(
++                operacion,
++                valor -> {
++                    resultado = valor;
++                    dialogo.dispose();
++                },
++                ex -> {
++                    ocupar(false);
++                    mensaje.setText(MensajesError.extraer(ex));
++                });
++    }
++
++    /** Mientras se envía no se puede cerrar: la API podría guardar sin que la tabla se entere. */
++    private void ocupar(boolean ocupado) {
++        aceptar.setEnabled(!ocupado);
++        cancelar.setEnabled(!ocupado);
++        dialogo.setDefaultCloseOperation(
++                ocupado ? JDialog.DO_NOTHING_ON_CLOSE : JDialog.DISPOSE_ON_CLOSE);
++    }
++}
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/ui/LoginWindow.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/ui/LoginWindow.java
+@@ -44,6 +44,9 @@
+         Estilo.agregar(formulario, recordar, 14);
+         Estilo.agregar(formulario, mensaje, 10);
+         Estilo.agregar(formulario, btnEntrar, 10);
++        JButton btnCrear = Boton.secundario("Crear usuario");
++        btnCrear.addActionListener(e -> crearUsuario());
++        Estilo.agregar(formulario, btnCrear, 10);
+         if (SessionService.conexionSinCifrar(apiUrl)) {
+             Estilo.agregar(formulario, new JLabel("Conexión sin cifrar: usa HTTPS fuera de pruebas."), 14);
+         }
+@@ -67,7 +70,17 @@
+         }
+     }
+ 
++    private void crearUsuario() {
++        String nombre = new RegistroDialog(sessionService).mostrar(this);
++        if (nombre != null) {
++            usuario.setText(nombre);
++            mostrarMensaje("Cuenta creada. Un administrador debe aprobarla.");
++            mensaje.setForeground(Estilo.EXITO);
++        }
++    }
++
+     void mostrarMensaje(String texto) {
++        mensaje.setForeground(Estilo.ERROR);
+         mensaje.setText(texto);
+         pack();
+     }
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/ui/MainWindow.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/ui/MainWindow.java
+@@ -62,7 +62,7 @@
+         root.add(statusBar, BorderLayout.SOUTH);
+ 
+         setContentPane(root);
+-        configurarPestanas(sesion.rol());
++        configurarPestanas(sesion);
+         apiClient.alVencerSesion(() -> SwingUtilities.invokeLater(
+                 () -> volverAlInicio("Tu sesión venció. Inicia sesión de nuevo.")));
+     }
+@@ -97,7 +97,8 @@
+         return barra;
+     }
+ 
+-    private void configurarPestanas(Rol rol) {
++    private void configurarPestanas(Sesion sesion) {
++        Rol rol = sesion.rol();
+         if (PermissionPolicy.puedeGestionarPedidos(rol)) {
+             PedidosPanel pedidos = new PedidosPanel(apiClient, this::actualizarEstadoBarra);
+             tabs.addTab("Cola de Pedidos", pedidos);
+@@ -109,6 +110,16 @@
+             ProductosPanel productos = new ProductosPanel(apiClient, this::actualizarEstadoBarra);
+             tabs.addTab("Productos", productos);
+             productos.refrescarAsync(false);
++        }
++        if (PermissionPolicy.puedeGestionarUsuarios(rol)) {
++            UsuariosPanel usuarios =
++                    new UsuariosPanel(apiClient, sesion.usuario(), this::actualizarEstadoBarra);
++            tabs.addTab("Usuarios", usuarios);
++            tabs.addChangeListener(e -> {
++                if (tabs.getSelectedComponent() == usuarios) {
++                    usuarios.refrescar();
++                }
++            });
+         }
+     }
+ 
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/ui/MensajesError.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/ui/MensajesError.java
+@@ -17,6 +17,15 @@
+                 : "Error inesperado al comunicarse con la API.";
+     }
+ 
++    /** Pide confirmar una acción que no se puede deshacer; "Cancelar" es la opción inicial. */
++    static boolean confirmar(Component padre, String pregunta, String accion) {
++        Object[] opciones = {accion, "Cancelar"};
++        int elegida = JOptionPane.showOptionDialog(
++                padre, pregunta, accion, JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE,
++                null, opciones, opciones[1]);
++        return elegida == 0;
++    }
++
+     /** Muestra el error, salvo que la ventana ya se haya cerrado, por ejemplo al vencer la sesión. */
+     static void mostrar(Component padre, Exception ex, String titulo) {
+         if (padre.isDisplayable()) {
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/ui/ProductoDialog.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/ui/ProductoDialog.java
+@@ -1,111 +1,83 @@
+ package com.cafeorden.desktop.ui;
+ 
++import com.cafeorden.desktop.model.Producto;
+ import com.cafeorden.desktop.model.ProductoNuevo;
++import com.cafeorden.desktop.service.ApiException;
+ import com.cafeorden.desktop.service.ProductoValidator;
+-import java.awt.BorderLayout;
+-import java.awt.Component;
+-import java.awt.Dialog;
+-import java.awt.FlowLayout;
+-import java.awt.event.KeyEvent;
++import java.math.BigDecimal;
+ import java.util.List;
+-import java.util.Optional;
+-import javax.swing.JButton;
++import java.util.concurrent.Callable;
+ import javax.swing.JCheckBox;
+ import javax.swing.JComboBox;
+-import javax.swing.JComponent;
+-import javax.swing.JDialog;
+-import javax.swing.JLabel;
+-import javax.swing.JPanel;
+ import javax.swing.JTextField;
+-import javax.swing.KeyStroke;
+-import javax.swing.SwingUtilities;
+ 
+ /**
+- * Formulario para registrar un producto (RF-05 de la ERS).
++ * Formulario para registrar o editar un producto (RF-05 y RF-06 de la ERS).
+  */
+-class ProductoDialog {
++class ProductoDialog extends FormularioDialog<Producto> {
+     private final JTextField nombre = new JTextField(28);
+     private final JTextField descripcion = new JTextField(28);
+     private final JComboBox<String> categoria;
+     private final JTextField precio = new JTextField(28);
+     private final JCheckBox disponible = Estilo.casilla("Disponible para la venta", true);
+-    private final JLabel mensaje = Estilo.mensajeError();
+-    private ProductoNuevo resultado;
++    private final Producto original;
++    private final Guardado guardado;
+ 
+-    ProductoDialog(List<String> categorias) {
++    /** Operación de la API que guarda los datos ya validados. */
++    interface Guardado {
++        Producto guardar(ProductoNuevo datos) throws ApiException;
++    }
++
++    /**
++     * Prepara el formulario.
++     *
++     * @param categorias categorías existentes para sugerir
++     * @param original producto que se edita, o null para registrar uno nuevo
++     * @param guardado operación que se ejecuta al aceptar
++     */
++    ProductoDialog(List<String> categorias, Producto original, Guardado guardado) {
++        super(original == null ? "Registrar producto" : "Editar producto",
++                original == null ? "Registrar" : "Guardar cambios");
++        this.original = original;
++        this.guardado = guardado;
+         categoria = new JComboBox<>(categorias.toArray(String[]::new));
+         categoria.setEditable(true);
+         Estilo.lista(categoria);
+-    }
+ 
+-    /**
+-     * Muestra el formulario hasta que los datos sean válidos o el usuario cancele.
+-     *
+-     * @param padre componente sobre el que se centra el diálogo
+-     * @return datos válidos, o vacío si se cancela
+-     */
+-    Optional<ProductoNuevo> solicitar(Component padre) {
+-        JDialog dialogo = new JDialog(
+-                SwingUtilities.getWindowAncestor(padre), "CaféOrden", Dialog.ModalityType.APPLICATION_MODAL);
+-        dialogo.setContentPane(crearContenido(dialogo));
+-        dialogo.pack();
+-        dialogo.setResizable(false);
+-        dialogo.setLocationRelativeTo(SwingUtilities.getWindowAncestor(padre));
+-        dialogo.setVisible(true);
+-        return Optional.ofNullable(resultado);
+-    }
+-
+-    private JPanel crearContenido(JDialog dialogo) {
+-        JPanel formulario = Estilo.columna();
+-        agregarCampo(formulario, "Nombre", nombre, new Campo(nombre, null, "Ej. Pandebono"));
+-        agregarCampo(formulario, "Descripción (opcional)", descripcion,
++        Estilo.agregarCampo(formulario, "Nombre", nombre, new Campo(nombre, null, "Ej. Pandebono"));
++        Estilo.agregarCampo(formulario, "Descripción (opcional)", descripcion,
+                 new Campo(descripcion, null, "Ej. Pan de queso y almidón de yuca"));
+-        agregarCampo(formulario, "Categoría", categoria, categoria);
+-        agregarCampo(formulario, "Precio unitario (COP)", precio, new Campo(precio, null, "Ej. 4.500"));
+-        Estilo.agregar(formulario, disponible, 14);
+-        Estilo.agregar(formulario, mensaje, 8);
+-
+-        JButton registrar = Boton.principal("Registrar");
+-        registrar.addActionListener(e -> aceptar(dialogo));
+-        JButton cancelar = Boton.secundario("Cancelar");
+-        cancelar.addActionListener(e -> dialogo.dispose());
+-        JPanel botones = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+-        botones.add(cancelar);
+-        botones.add(registrar);
+-        Estilo.agregar(formulario, botones, 10);
+-
+-        dialogo.getRootPane().setDefaultButton(registrar);
+-        dialogo.getRootPane().registerKeyboardAction(
+-                e -> dialogo.dispose(),
+-                KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
+-                JComponent.WHEN_IN_FOCUSED_WINDOW);
+-
+-        JPanel contenido = new JPanel(new BorderLayout());
+-        contenido.add(Estilo.encabezado("Registrar producto"), BorderLayout.NORTH);
+-        contenido.add(formulario, BorderLayout.CENTER);
+-        return contenido;
+-    }
+-
+-    private void aceptar(JDialog dialogo) {
+-        try {
+-            resultado = ProductoValidator.validar(
+-                    nombre.getText(),
+-                    descripcion.getText(),
+-                    String.valueOf(categoria.getEditor().getItem()),
+-                    precio.getText(),
+-                    disponible.isSelected());
+-            dialogo.dispose();
+-        } catch (IllegalArgumentException ex) {
+-            mensaje.setText(ex.getMessage());
+-            dialogo.pack();
++        Estilo.agregarCampo(formulario, "Categoría", categoria, categoria);
++        Estilo.agregarCampo(formulario, "Precio unitario (COP)", precio,
++                new Campo(precio, null, "Ej. 4.500"));
++        if (original == null) {
++            Estilo.agregar(formulario, disponible, 14);
++        } else {
++            cargarOriginal();
+         }
+     }
+ 
+-    private static void agregarCampo(
+-            JPanel formulario, String texto, JComponent entrada, JComponent marco) {
+-        JLabel etiqueta = new JLabel(texto);
+-        etiqueta.setLabelFor(entrada);
+-        Estilo.agregar(formulario, etiqueta, 14);
+-        Estilo.agregar(formulario, marco, 5);
++    private void cargarOriginal() {
++        nombre.setText(original.getNombre());
++        descripcion.setText(original.getDescripcion());
++        descripcion.setCaretPosition(0);
++        categoria.setSelectedItem(original.getCategoria());
++        precio.setText(textoPrecio(original.getPrecioUnitario()));
++    }
++
++    /** Escribe el precio como lo espera ProductoValidator: sin puntos de miles y con coma decimal. */
++    static String textoPrecio(double valor) {
++        return BigDecimal.valueOf(valor).stripTrailingZeros().toPlainString().replace('.', ',');
++    }
++
++    @Override
++    protected Callable<Producto> prepararEnvio() {
++        ProductoNuevo datos = ProductoValidator.validar(
++                nombre.getText(),
++                descripcion.getText(),
++                String.valueOf(categoria.getEditor().getItem()),
++                precio.getText(),
++                original == null ? disponible.isSelected() : null);
++        return () -> guardado.guardar(datos);
+     }
+ }
+--- anterior/desktop/src/main/java/com/cafeorden/desktop/ui/ProductosPanel.java
++++ actual/desktop/src/main/java/com/cafeorden/desktop/ui/ProductosPanel.java
+@@ -1,7 +1,6 @@
+ package com.cafeorden.desktop.ui;
+ 
+ import com.cafeorden.desktop.model.Producto;
+-import com.cafeorden.desktop.model.ProductoNuevo;
+ import com.cafeorden.desktop.service.CafeOrdenApiClient;
+ import java.awt.BorderLayout;
+ import java.awt.FlowLayout;
+@@ -16,11 +15,13 @@
+ import javax.swing.JPanel;
+ import javax.swing.JTable;
+ import javax.swing.ListSelectionModel;
++import javax.swing.SwingUtilities;
+ import javax.swing.SwingWorker;
+ import javax.swing.table.DefaultTableModel;
+ 
+ /**
+- * Panel de registro (RF-05 de la ERS) y disponibilidad (RF-02) de productos del catálogo.
++ * Panel para registrar, editar, eliminar (RF-05 y RF-06 de la ERS) y cambiar la
++ * disponibilidad (RF-02) de los productos.
+  */
+ public class ProductosPanel extends JPanel {
+     private static final String[] COLUMNAS = {
+@@ -31,12 +32,13 @@
+     private final Consumer<String> statusUpdater;
+     private final DefaultTableModel tableModel;
+     private final JTable table;
+-    private final JButton btnRegistrar;
++    private final JButton btnEditar;
+     private final JButton btnToggle;
++    private final JButton btnEliminar;
+     private final NumberFormat currencyFormat = NumberFormat.getCurrencyInstance(new Locale("es", "CO"));
+ 
+     private List<Producto> productosActuales = new ArrayList<>();
+-    private int idRecienCreado = -1;
++    private int idPorSeleccionar = -1;
+ 
+     public ProductosPanel(CafeOrdenApiClient apiClient, Consumer<String> statusUpdater) {
+         this.apiClient = apiClient;
+@@ -45,18 +47,25 @@
+         setLayout(new BorderLayout());
+ 
+         JPanel toolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 12));
+-        JButton btnRefrescar = Boton.secundario("↻ Refrescar Catálogo");
++        JButton btnRefrescar = Boton.secundario("↻ Refrescar");
+         btnRefrescar.addActionListener(e -> refrescarAsync(false));
+         toolbar.add(btnRefrescar);
+ 
+-        btnRegistrar = Boton.principal("Registrar producto");
++        JButton btnRegistrar = Boton.principal("Registrar");
+         btnRegistrar.addActionListener(e -> registrarProducto());
+         toolbar.add(btnRegistrar);
+ 
++        btnEditar = Boton.secundario("Editar");
++        btnEditar.addActionListener(e -> obtenerProductoSeleccionado().ifPresent(this::editarProducto));
++        toolbar.add(btnEditar);
++
+         btnToggle = Boton.secundario("Alternar Disponibilidad");
+-        btnToggle.setEnabled(false);
+         btnToggle.addActionListener(e -> alternarDisponibilidadSeleccionado());
+         toolbar.add(btnToggle);
++
++        btnEliminar = Boton.secundario("Eliminar");
++        btnEliminar.addActionListener(e -> obtenerProductoSeleccionado().ifPresent(this::eliminarProducto));
++        toolbar.add(btnEliminar);
+ 
+         add(toolbar, BorderLayout.NORTH);
+ 
+@@ -70,11 +79,12 @@
+         table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+         table.getSelectionModel().addListSelectionListener(e -> {
+             if (!e.getValueIsAdjusting()) {
+-                actualizarBotonToggle();
++                actualizarBotones();
+             }
+         });
+ 
+         add(Estilo.tabla(table), BorderLayout.CENTER);
++        actualizarBotones();
+     }
+ 
+     /**
+@@ -112,9 +122,9 @@
+     private void mostrarProductos(List<Producto> productos) {
+         // El id se lee antes de reemplazar la lista: la fila seleccionada corresponde a la anterior.
+         int selectedId = obtenerProductoSeleccionado().map(Producto::getId).orElse(-1);
+-        if (idRecienCreado >= 0) {
+-            selectedId = idRecienCreado;
+-            idRecienCreado = -1;
++        if (idPorSeleccionar >= 0) {
++            selectedId = idPorSeleccionar;
++            idPorSeleccionar = -1;
+         }
+         productosActuales = productos;
+         renderTabla(productos, selectedId);
+@@ -142,7 +152,7 @@
+             table.setRowSelectionInterval(rowToSelect, rowToSelect);
+             table.scrollRectToVisible(table.getCellRect(rowToSelect, 0, true));
+         }
+-        actualizarBotonToggle();
++        actualizarBotones();
+     }
+ 
+     private Optional<Producto> obtenerProductoSeleccionado() {
+@@ -153,8 +163,10 @@
+         return Optional.of(productosActuales.get(row));
+     }
+ 
+-    private void actualizarBotonToggle() {
++    private void actualizarBotones() {
+         Optional<Producto> opt = obtenerProductoSeleccionado();
++        btnEditar.setEnabled(opt.isPresent());
++        btnEliminar.setEnabled(opt.isPresent());
+         if (opt.isEmpty()) {
+             btnToggle.setEnabled(false);
+             btnToggle.setText("Alternar Disponibilidad");
+@@ -166,35 +178,47 @@
+     }
+ 
+     private void registrarProducto() {
++        abrirFormulario(null, apiClient::crearProducto, "registrado");
++    }
++
++    private void editarProducto(Producto producto) {
++        abrirFormulario(
++                producto, datos -> apiClient.editarProducto(producto.getId(), datos), "actualizado");
++    }
++
++    private void abrirFormulario(Producto original, ProductoDialog.Guardado guardado, String accion) {
+         List<String> categorias = productosActuales.stream()
+                 .map(Producto::getCategoria)
+                 .distinct()
+                 .sorted()
+                 .toList();
+-        new ProductoDialog(categorias).solicitar(this).ifPresent(this::enviarProducto);
+-    }
+-
+-    private void enviarProducto(ProductoNuevo nuevo) {
+-        btnRegistrar.setEnabled(false);
+-        new SwingWorker<Producto, Void>() {
+-            @Override
+-            protected Producto doInBackground() throws Exception {
+-                return apiClient.crearProducto(nuevo);
+-            }
+-
+-            @Override
+-            protected void done() {
+-                btnRegistrar.setEnabled(true);
+-                try {
+-                    Producto creado = get();
+-                    idRecienCreado = creado.getId();
+-                    statusUpdater.accept("Producto '" + creado.getNombre() + "' registrado");
++        Producto resultado = new ProductoDialog(categorias, original, guardado)
++                .mostrar(SwingUtilities.getWindowAncestor(this));
++        if (resultado != null) {
++            idPorSeleccionar = resultado.getId();
++            statusUpdater.accept("Producto '" + resultado.getNombre() + "' " + accion);
++            refrescarAsync(true);
++        }
++    }
++
++    private void eliminarProducto(Producto producto) {
++        String pregunta = "¿Eliminar '" + producto.getNombre() + "' del catálogo? No se puede deshacer.";
++        if (!MensajesError.confirmar(this, pregunta, "Eliminar")) {
++            return;
++        }
++        Tarea.ejecutar(
++                () -> {
++                    apiClient.eliminarProducto(producto.getId());
++                    return producto.getNombre();
++                },
++                nombre -> {
++                    statusUpdater.accept("Producto '" + nombre + "' eliminado");
+                     refrescarAsync(true);
+-                } catch (Exception ex) {
+-                    MensajesError.mostrar(ProductosPanel.this, ex, "No se pudo registrar el producto");
+-                }
+-            }
+-        }.execute();
++                },
++                ex -> {
++                    MensajesError.mostrar(this, ex, "No se eliminó el producto");
++                    refrescarAsync(true);
++                });
+     }
+ 
+     private void alternarDisponibilidadSeleccionado() {
+@@ -222,7 +246,7 @@
+                     refrescarAsync(true);
+                 } catch (Exception ex) {
+                     MensajesError.mostrar(ProductosPanel.this, ex, "Error al actualizar disponibilidad");
+-                    actualizarBotonToggle();
++                    actualizarBotones();
+                 }
+             }
+         }.execute();
+--- /dev/null
++++ actual/desktop/src/main/java/com/cafeorden/desktop/ui/RegistroDialog.java
+@@ -0,0 +1,38 @@
++package com.cafeorden.desktop.ui;
++
++import com.cafeorden.desktop.service.SessionService;
++import java.util.concurrent.Callable;
++import javax.swing.JPasswordField;
++import javax.swing.JTextField;
++
++/**
++ * Formulario para solicitar una cuenta desde el inicio de sesión; devuelve el nombre registrado.
++ */
++class RegistroDialog extends FormularioDialog<String> {
++    private final JTextField usuario = new JTextField(26);
++    private final JPasswordField clave = new JPasswordField(26);
++    private final JPasswordField repeticion = new JPasswordField(26);
++    private final SessionService sessionService;
++
++    RegistroDialog(SessionService sessionService) {
++        super("Crear usuario", "Crear cuenta");
++        this.sessionService = sessionService;
++        Estilo.agregarCampo(formulario, "Usuario", usuario,
++                new Campo(usuario, Icono.USUARIO, "Ej. ana.gomez"));
++        Estilo.agregarCampo(formulario, "Contraseña", clave,
++                new Campo(clave, Icono.CANDADO, "Mínimo 10 caracteres"));
++        Estilo.agregarCampo(formulario, "Repite la contraseña", repeticion,
++                new Campo(repeticion, Icono.CANDADO, "La misma contraseña"));
++    }
++
++    @Override
++    protected Callable<String> prepararEnvio() {
++        String nombre = usuario.getText();
++        String secreto = new String(clave.getPassword());
++        String repetido = new String(repeticion.getPassword());
++        return () -> {
++            sessionService.registrar(nombre, secreto, repetido);
++            return nombre.strip();
++        };
++    }
++}
+--- /dev/null
++++ actual/desktop/src/main/java/com/cafeorden/desktop/ui/Tarea.java
+@@ -0,0 +1,34 @@
++package com.cafeorden.desktop.ui;
++
++import java.util.concurrent.Callable;
++import java.util.function.Consumer;
++import javax.swing.SwingWorker;
++
++/**
++ * Ejecuta una operación de red fuera del hilo de la interfaz y entrega el resultado dentro de él.
++ */
++final class Tarea {
++    private Tarea() {
++    }
++
++    static <T> void ejecutar(Callable<T> operacion, Consumer<T> alTerminar, Consumer<Exception> alFallar) {
++        new SwingWorker<T, Void>() {
++            @Override
++            protected T doInBackground() throws Exception {
++                return operacion.call();
++            }
++
++            @Override
++            protected void done() {
++                T resultado;
++                try {
++                    resultado = get();
++                } catch (Exception ex) {
++                    alFallar.accept(ex);
++                    return;
++                }
++                alTerminar.accept(resultado);
++            }
++        }.execute();
++    }
++}
+--- /dev/null
++++ actual/desktop/src/main/java/com/cafeorden/desktop/ui/UsuariosPanel.java
+@@ -0,0 +1,132 @@
++package com.cafeorden.desktop.ui;
++
++import com.cafeorden.desktop.model.Rol;
++import com.cafeorden.desktop.model.Usuario;
++import com.cafeorden.desktop.service.CafeOrdenApiClient;
++import java.awt.BorderLayout;
++import java.awt.FlowLayout;
++import java.util.List;
++import java.util.concurrent.Callable;
++import java.util.function.Consumer;
++import javax.swing.JButton;
++import javax.swing.JPanel;
++import javax.swing.JTable;
++import javax.swing.ListSelectionModel;
++import javax.swing.table.DefaultTableModel;
++
++/**
++ * Panel para aprobar, desactivar, cambiar de rol y eliminar cuentas (RF-18 de la ERS).
++ */
++class UsuariosPanel extends JPanel {
++    private static final String[] COLUMNAS = {"ID", "Usuario", "Rol", "Estado"};
++
++    private final CafeOrdenApiClient apiClient;
++    private final Consumer<String> statusUpdater;
++    private final String usuarioActual;
++    private final JButton btnEstado = Boton.principal("Aprobar");
++    private final JButton btnRol = Boton.secundario("Cambiar rol");
++    private final JButton btnEliminar = Boton.secundario("Eliminar");
++    private final DefaultTableModel tableModel = new DefaultTableModel(COLUMNAS, 0) {
++        @Override
++        public boolean isCellEditable(int row, int column) {
++            return false;
++        }
++    };
++    private final JTable table = new JTable(tableModel);
++    private List<Usuario> usuarios = List.of();
++
++    UsuariosPanel(CafeOrdenApiClient apiClient, String usuarioActual, Consumer<String> statusUpdater) {
++        this.apiClient = apiClient;
++        this.usuarioActual = usuarioActual;
++        this.statusUpdater = statusUpdater;
++        setLayout(new BorderLayout());
++
++        JButton btnRefrescar = Boton.secundario("↻ Refrescar");
++        btnRefrescar.addActionListener(e -> refrescar());
++        btnEstado.addActionListener(e -> cambiarEstado(seleccionado()));
++        btnRol.addActionListener(e -> cambiarRol(seleccionado()));
++        btnEliminar.addActionListener(e -> eliminar(seleccionado()));
++
++        JPanel toolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 12));
++        toolbar.add(btnRefrescar);
++        toolbar.add(btnEstado);
++        toolbar.add(btnRol);
++        toolbar.add(btnEliminar);
++        add(toolbar, BorderLayout.NORTH);
++
++        table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
++        table.getSelectionModel().addListSelectionListener(e -> actualizarBotones());
++        add(Estilo.tabla(table), BorderLayout.CENTER);
++        actualizarBotones();
++    }
++
++    void refrescar() {
++        Tarea.ejecutar(apiClient::listarUsuarios, this::mostrar,
++                ex -> statusUpdater.accept("Error al cargar usuarios: " + MensajesError.extraer(ex)));
++    }
++
++    void mostrar(List<Usuario> cuentas) {
++        Usuario anterior = seleccionado();
++        usuarios = cuentas;
++        tableModel.setRowCount(0);
++        for (Usuario cuenta : cuentas) {
++            tableModel.addRow(new Object[] {
++                cuenta.id(), cuenta.nombre(), cuenta.rol(), cuenta.activo() ? "Activo" : "Sin acceso"});
++        }
++        for (int fila = 0; anterior != null && fila < cuentas.size(); fila++) {
++            if (cuentas.get(fila).id() == anterior.id()) {
++                table.setRowSelectionInterval(fila, fila);
++            }
++        }
++        actualizarBotones();
++        long pendientes = cuentas.stream().filter(cuenta -> !cuenta.activo()).count();
++        statusUpdater.accept(cuentas.size() + " usuarios, " + pendientes + " sin acceso");
++    }
++
++    private Usuario seleccionado() {
++        int fila = table.getSelectedRow();
++        return fila < 0 || fila >= usuarios.size() ? null : usuarios.get(fila);
++    }
++
++    private void actualizarBotones() {
++        Usuario cuenta = seleccionado();
++        boolean editable = cuenta != null && !cuenta.nombre().equals(usuarioActual);
++        btnEstado.setEnabled(editable);
++        btnRol.setEnabled(editable);
++        btnEliminar.setEnabled(editable);
++        btnEstado.setText(cuenta != null && cuenta.activo() ? "Quitar acceso" : "Aprobar");
++        btnRol.setText(cuenta == null ? "Cambiar rol" : "Cambiar a " + otroRol(cuenta));
++    }
++
++    private static Rol otroRol(Usuario cuenta) {
++        return cuenta.rol() == Rol.ADMINISTRADOR ? Rol.OPERATIVO : Rol.ADMINISTRADOR;
++    }
++
++    private void cambiarEstado(Usuario cuenta) {
++        guardar(() -> apiClient.actualizarUsuario(cuenta.id(), cuenta.rol(), !cuenta.activo()));
++    }
++
++    private void cambiarRol(Usuario cuenta) {
++        String pregunta = "¿Cambiar a '" + cuenta.nombre() + "' al rol " + otroRol(cuenta) + "?";
++        if (MensajesError.confirmar(this, pregunta, "Cambiar rol")) {
++            guardar(() -> apiClient.actualizarUsuario(cuenta.id(), otroRol(cuenta), cuenta.activo()));
++        }
++    }
++
++    private void eliminar(Usuario cuenta) {
++        String pregunta = "¿Eliminar la cuenta '" + cuenta.nombre() + "'? No se puede deshacer.";
++        if (MensajesError.confirmar(this, pregunta, "Eliminar")) {
++            guardar(() -> {
++                apiClient.eliminarUsuario(cuenta.id());
++                return null;
++            });
++        }
++    }
++
++    private void guardar(Callable<Usuario> cambio) {
++        Tarea.ejecutar(cambio, resultado -> refrescar(), ex -> {
++            MensajesError.mostrar(this, ex, "No se pudo cambiar el usuario");
++            refrescar();
++        });
++    }
++}
+--- anterior/desktop/src/test/java/com/cafeorden/desktop/CafeOrdenApiClientTest.java
++++ actual/desktop/src/test/java/com/cafeorden/desktop/CafeOrdenApiClientTest.java
+@@ -10,6 +10,8 @@
+ import com.cafeorden.desktop.model.Pedido;
+ import com.cafeorden.desktop.model.Producto;
+ import com.cafeorden.desktop.model.ProductoNuevo;
++import com.cafeorden.desktop.model.Rol;
++import com.cafeorden.desktop.model.Usuario;
+ import com.cafeorden.desktop.service.ApiException;
+ import com.cafeorden.desktop.service.CafeOrdenApiClient;
+ import com.sun.net.httpserver.HttpServer;
+@@ -19,6 +21,7 @@
+ import java.net.InetSocketAddress;
+ import java.nio.charset.StandardCharsets;
+ import java.util.List;
++import java.util.concurrent.CopyOnWriteArrayList;
+ import java.util.concurrent.atomic.AtomicReference;
+ import org.junit.jupiter.api.AfterEach;
+ import org.junit.jupiter.api.BeforeEach;
+@@ -94,6 +97,57 @@
+     }
+ 
+     @Test
++    void debeEditarSinEnviarDisponibilidadYEliminarPorId() throws Exception {
++        List<String> solicitudes = new CopyOnWriteArrayList<>();
++        server.createContext("/api/v1/productos/7", exchange -> {
++            String cuerpo = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
++            solicitudes.add(exchange.getRequestMethod() + " " + cuerpo);
++            if ("DELETE".equals(exchange.getRequestMethod())) {
++                exchange.sendResponseHeaders(204, -1);
++                exchange.close();
++            } else {
++                sendJson(exchange, 200, "{\"id\":7,\"nombre\":\"Croissant\"}");
++            }
++        });
++
++        client.editarProducto(7, new ProductoNuevo("Croissant", "", "Panadería", new BigDecimal("6500"), null));
++        client.eliminarProducto(7);
++
++        assertEquals(List.of(
++                "PUT {\"nombre\":\"Croissant\",\"descripcion\":\"\",\"categoria\":\"Panadería\","
++                        + "\"precio_unitario\":6500}",
++                "DELETE "), solicitudes);
++    }
++
++    @Test
++    void debeInformarPorQueNoSePuedeEliminar() {
++        server.createContext("/api/v1/productos/7", exchange -> sendJson(exchange, 400,
++                "{\"code\":\"PRODUCTO_CON_PEDIDOS\",\"message\":\"Aparece en pedidos.\",\"details\":[]}"));
++
++        ApiException ex = assertThrows(ApiException.class, () -> client.eliminarProducto(7));
++
++        assertEquals("PRODUCTO_CON_PEDIDOS", ex.getErrorCode());
++        assertEquals("Aparece en pedidos.", ex.getMessage());
++    }
++
++    @Test
++    void debeListarYActualizarUsuarios() throws Exception {
++        AtomicReference<String> enviado = new AtomicReference<>();
++        String cuenta = "{\"id\":2,\"nombre\":\"ana\",\"rol\":\"OPERATIVO\",\"activo\":false}";
++        server.createContext("/api/v1/usuarios", exchange -> {
++            enviado.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
++            boolean lista = "GET".equals(exchange.getRequestMethod());
++            sendJson(exchange, 200, lista ? "[" + cuenta + "]" : cuenta);
++        });
++
++        assertEquals(new Usuario(2, "ana", Rol.OPERATIVO, false), client.listarUsuarios().get(0));
++        client.actualizarUsuario(2, Rol.ADMINISTRADOR, true);
++
++        assertTrue(enviado.get().contains("\"rol\":\"ADMINISTRADOR\""));
++        assertTrue(enviado.get().contains("\"activo\":true"));
++    }
++
++    @Test
+     void noDebePedirCambioAHttp2PorqueUvicornRechazaElCuerpo() throws Exception {
+         AtomicReference<String> upgrade = new AtomicReference<>();
+         server.createContext("/api/v1/productos", exchange -> {
+--- anterior/desktop/src/test/java/com/cafeorden/desktop/ProductoValidatorTest.java
++++ actual/desktop/src/test/java/com/cafeorden/desktop/ProductoValidatorTest.java
+@@ -23,7 +23,7 @@
+     }
+ 
+     @ParameterizedTest
+-    @ValueSource(strings = {"", "0", "-100", "gratis", "8.5", "8500.50", "85.00"})
++    @ValueSource(strings = {"", "0", "-100", "gratis", "8.5", "8500.50", "85.00", "999.999.999"})
+     void debeRechazarPreciosInvalidosOAmbiguos(String texto) {
+         assertThrows(IllegalArgumentException.class, () -> validarPrecio(texto));
+     }
+--- /dev/null
++++ actual/desktop/src/test/java/com/cafeorden/desktop/service/CredencialesValidatorTest.java
+@@ -0,0 +1,35 @@
++package com.cafeorden.desktop.service;
++
++import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
++import static org.junit.jupiter.api.Assertions.assertThrows;
++
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/**
++ * Pruebas de las reglas de registro (RF-18 de la ERS).
++ */
++class CredencialesValidatorTest {
++    @Test
++    void debeAceptarUnaCuentaValida() {
++        assertDoesNotThrow(
++                () -> CredencialesValidator.validar(" Ana.Gomez ", "cafe-con-leche", "cafe-con-leche"));
++    }
++
++    @ParameterizedTest
++    @CsvSource({
++        "an, cafe-con-leche, cafe-con-leche",
++        "ana maria, cafe-con-leche, cafe-con-leche",
++        "peña, cafe-con-leche, cafe-con-leche",
++        "ana, corta, corta",
++        "ana, aaaaaaaaaaaa, aaaaaaaaaaaa",
++        "mariana, Mariana-2026, Mariana-2026",
++        "ana, cafe-con-leche, cafe-sin-leche"
++    })
++    void debeRechazarDatosInvalidos(String usuario, String clave, String repeticion) {
++        assertThrows(
++                IllegalArgumentException.class,
++                () -> CredencialesValidator.validar(usuario, clave, repeticion));
++    }
++}
+--- anterior/desktop/src/test/java/com/cafeorden/desktop/service/SessionServiceTest.java
++++ actual/desktop/src/test/java/com/cafeorden/desktop/service/SessionServiceTest.java
+@@ -90,6 +90,8 @@
+         assertFalse(PermissionPolicy.puedeGestionarPedidos(Rol.ADMINISTRADOR));
+         assertTrue(PermissionPolicy.puedeGestionarPedidos(Rol.OPERATIVO));
+         assertFalse(PermissionPolicy.puedeGestionarProductos(Rol.OPERATIVO));
++        assertTrue(PermissionPolicy.puedeGestionarUsuarios(Rol.ADMINISTRADOR));
++        assertFalse(PermissionPolicy.puedeGestionarUsuarios(Rol.OPERATIVO));
+     }
+ 
+     @ParameterizedTest
+--- anterior/desktop/src/test/java/com/cafeorden/desktop/ui/PedidosPanelTest.java
++++ actual/desktop/src/test/java/com/cafeorden/desktop/ui/PedidosPanelTest.java
+@@ -1,12 +1,16 @@
+ package com.cafeorden.desktop.ui;
+ 
+ import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNull;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ 
+ import com.cafeorden.desktop.model.EstadoPedido;
+ import com.cafeorden.desktop.model.Pedido;
+ import com.cafeorden.desktop.service.CafeOrdenApiClient;
+ import java.util.List;
++import javax.swing.JComponent;
++import javax.swing.JTable;
++import javax.swing.plaf.basic.BasicHTML;
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.Test;
+ 
+@@ -41,6 +45,16 @@
+         assertTrue(panel.obtenerPedidoSeleccionado().isEmpty());
+     }
+ 
++    @Test
++    void debeMostrarComoTextoElHtmlQueEscribaUnCliente() {
++        JTable tabla = new JTable(new Object[][] {{1, "<html><b>x</b>"}}, new Object[] {"ID", "Cliente"});
++        Estilo.tabla(tabla);
++
++        JComponent celda = (JComponent) tabla.prepareRenderer(tabla.getCellRenderer(0, 1), 0, 1);
++
++        assertNull(celda.getClientProperty(BasicHTML.propertyKey));
++    }
++
+     private static Pedido pedido(int id) {
+         Pedido pedido = new Pedido();
+         pedido.setId(id);
+--- /dev/null
++++ actual/desktop/src/test/java/com/cafeorden/desktop/ui/ProductoDialogTest.java
+@@ -0,0 +1,21 @@
++package com.cafeorden.desktop.ui;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import com.cafeorden.desktop.service.ProductoValidator;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.ValueSource;
++
++/**
++ * El precio que se carga al editar debe poder guardarse sin cambios (RF-06 de la ERS).
++ */
++class ProductoDialogTest {
++    @ParameterizedTest
++    @ValueSource(doubles = {8500, 100, 12500.5, 99999999})
++    void elPrecioCargadoVuelveAlMismoValor(double precio) {
++        String texto = ProductoDialog.textoPrecio(precio);
++
++        assertEquals(precio, ProductoValidator.validar("X", "", "Y", texto, null)
++                .precioUnitario().doubleValue());
++    }
++}
+--- anterior/docs/openapi.yaml
++++ actual/docs/openapi.yaml
+@@ -1,7 +1,7 @@
+ openapi: 3.1.0
+ info:
+   title: CaféOrden API
+-  version: 1.0.0
++  version: 1.1.0
+   summary: Contrato REST congelado (MVP) del sistema multiplataforma CaféOrden
+   description: |
+     API RESTful del sistema académico **CaféOrden** para gestión de catálogo de productos y
+@@ -28,10 +28,41 @@
+     description: Consulta de catálogo y control de disponibilidad operativa (RF-01, RF-02)
+   - name: Pedidos
+     description: Creación, consulta síncrona y gestión de la máquina de estados de pedidos (RF-03, RF-04, RF-05)
++  - name: Usuarios
++    description: Aprobación, roles y eliminación de cuentas (solo administrador)
+   - name: Autenticación
+     description: Inicio y cierre de sesión del personal (RF-18 de la ERS)
+ 
+ paths:
++  /api/v1/auth/registro:
++    post:
++      tags:
++        - Autenticación
++      operationId: registrarUsuario
++      summary: Solicitar una cuenta
++      description: La cuenta nace con rol OPERATIVO e inactiva; un administrador debe aprobarla.
++      requestBody:
++        required: true
++        content:
++          application/json:
++            schema:
++              $ref: "#/components/schemas/Login"
++      responses:
++        "201":
++          description: Cuenta creada, pendiente de aprobación.
++          content:
++            application/json:
++              schema:
++                $ref: "#/components/schemas/Usuario"
++        "400":
++          description: Cuenta rechazada (`USUARIO_DUPLICADO`, `DATO_INVALIDO` o `REGISTRO_LLENO`).
++          content:
++            application/json:
++              schema:
++                $ref: "#/components/schemas/ErrorResponse"
++        "422":
++          $ref: "#/components/responses/ValidationErrorResponse"
++
+   /api/v1/auth/login:
+     post:
+       tags:
+@@ -59,6 +90,12 @@
+                 $ref: "#/components/schemas/ErrorResponse"
+         "422":
+           $ref: "#/components/responses/ValidationErrorResponse"
++        "403":
++          description: Clave correcta, pero la cuenta no está aprobada (`CUENTA_INACTIVA`).
++          content:
++            application/json:
++              schema:
++                $ref: "#/components/schemas/ErrorResponse"
+         "429":
+           description: Cinco fallos seguidos; el usuario se bloquea 5 minutos (`DEMASIADOS_INTENTOS`).
+           content:
+@@ -185,6 +222,71 @@
+           $ref: "#/components/responses/ValidationErrorResponse"
+         "500":
+           $ref: "#/components/responses/InternalServerErrorResponse"
++
++  /api/v1/productos/{id}:
++    put:
++      tags:
++        - Productos
++      operationId: editarProducto
++      summary: Editar un producto
++      description: Cubre **RF-06 de la ERS**. No cambia la disponibilidad ni los pedidos anteriores.
++      parameters:
++        - $ref: "#/components/parameters/ResourceId"
++      requestBody:
++        required: true
++        content:
++          application/json:
++            schema:
++              $ref: "#/components/schemas/ProductoUpdate"
++      security:
++        - bearerAuth: []
++      x-rol-requerido: ADMINISTRADOR
++      responses:
++        "200":
++          description: Producto actualizado.
++          content:
++            application/json:
++              schema:
++                $ref: "#/components/schemas/Producto"
++        "400":
++          description: Otro producto usa ese nombre (`PRODUCTO_DUPLICADO`).
++          content:
++            application/json:
++              schema:
++                $ref: "#/components/schemas/ErrorResponse"
++        "401":
++          $ref: "#/components/responses/UnauthorizedResponse"
++        "403":
++          $ref: "#/components/responses/ForbiddenResponse"
++        "404":
++          $ref: "#/components/responses/NotFoundResponse"
++        "422":
++          $ref: "#/components/responses/ValidationErrorResponse"
++    delete:
++      tags:
++        - Productos
++      operationId: eliminarProducto
++      summary: Eliminar un producto sin pedidos
++      parameters:
++        - $ref: "#/components/parameters/ResourceId"
++      security:
++        - bearerAuth: []
++      x-rol-requerido: ADMINISTRADOR
++      responses:
++        "204":
++          description: Producto eliminado.
++        "400":
++          description: El producto aparece en pedidos (`PRODUCTO_CON_PEDIDOS`); no se borra nada.
++          content:
++            application/json:
++              schema:
++                $ref: "#/components/schemas/ErrorResponse"
++        "401":
++          $ref: "#/components/responses/UnauthorizedResponse"
++        "403":
++          $ref: "#/components/responses/ForbiddenResponse"
++        "404":
++          $ref: "#/components/responses/NotFoundResponse"
+ 
+   /api/v1/productos/{id}/disponibilidad:
+     patch:
+@@ -243,6 +345,93 @@
+           $ref: "#/components/responses/ValidationErrorResponse"
+         "500":
+           $ref: "#/components/responses/InternalServerErrorResponse"
++
++  /api/v1/usuarios:
++    get:
++      tags:
++        - Usuarios
++      operationId: listarUsuarios
++      summary: Listar cuentas
++      security:
++        - bearerAuth: []
++      x-rol-requerido: ADMINISTRADOR
++      responses:
++        "200":
++          description: Cuentas, primero las pendientes.
++          content:
++            application/json:
++              schema:
++                type: array
++                items:
++                  $ref: "#/components/schemas/Usuario"
++        "401":
++          $ref: "#/components/responses/UnauthorizedResponse"
++        "403":
++          $ref: "#/components/responses/ForbiddenResponse"
++
++  /api/v1/usuarios/{id}:
++    patch:
++      tags:
++        - Usuarios
++      operationId: actualizarUsuario
++      summary: Cambiar rol y estado de otra cuenta
++      parameters:
++        - $ref: "#/components/parameters/ResourceId"
++      requestBody:
++        required: true
++        content:
++          application/json:
++            schema:
++              $ref: "#/components/schemas/UsuarioUpdate"
++      security:
++        - bearerAuth: []
++      x-rol-requerido: ADMINISTRADOR
++      responses:
++        "200":
++          description: Cuenta actualizada; sus sesiones se cierran.
++          content:
++            application/json:
++              schema:
++                $ref: "#/components/schemas/Usuario"
++        "400":
++          description: No se permite sobre la cuenta propia (`CUENTA_PROPIA`).
++          content:
++            application/json:
++              schema:
++                $ref: "#/components/schemas/ErrorResponse"
++        "401":
++          $ref: "#/components/responses/UnauthorizedResponse"
++        "403":
++          $ref: "#/components/responses/ForbiddenResponse"
++        "404":
++          $ref: "#/components/responses/NotFoundResponse"
++        "422":
++          $ref: "#/components/responses/ValidationErrorResponse"
++    delete:
++      tags:
++        - Usuarios
++      operationId: eliminarUsuario
++      summary: Eliminar otra cuenta
++      parameters:
++        - $ref: "#/components/parameters/ResourceId"
++      security:
++        - bearerAuth: []
++      x-rol-requerido: ADMINISTRADOR
++      responses:
++        "204":
++          description: Cuenta y sesiones eliminadas.
++        "400":
++          description: No se permite sobre la cuenta propia (`CUENTA_PROPIA`).
++          content:
++            application/json:
++              schema:
++                $ref: "#/components/schemas/ErrorResponse"
++        "401":
++          $ref: "#/components/responses/UnauthorizedResponse"
++        "403":
++          $ref: "#/components/responses/ForbiddenResponse"
++        "404":
++          $ref: "#/components/responses/NotFoundResponse"
+ 
+   /api/v1/pedidos:
+     post:
+@@ -569,6 +758,31 @@
+         expira_en_segundos:
+           type: integer
+ 
++    Usuario:
++      type: object
++      required: [id, nombre, rol, activo]
++      properties:
++        id:
++          type: integer
++        nombre:
++          type: string
++        rol:
++          type: string
++          enum: [ADMINISTRADOR, OPERATIVO]
++        activo:
++          type: boolean
++
++    UsuarioUpdate:
++      type: object
++      additionalProperties: false
++      required: [rol, activo]
++      properties:
++        rol:
++          type: string
++          enum: [ADMINISTRADOR, OPERATIVO]
++        activo:
++          type: boolean
++
+     EstadoPedido:
+       type: string
+       description: |
+@@ -653,9 +867,36 @@
+           type: number
+           format: double
+           exclusiveMinimum: 0
++          maximum: 99999999
+         disponible:
+           type: boolean
+           default: true
++
++    ProductoUpdate:
++      type: object
++      additionalProperties: false
++      required:
++        - nombre
++        - categoria
++        - precio_unitario
++      properties:
++        nombre:
++          type: string
++          minLength: 1
++          maxLength: 100
++        descripcion:
++          type: string
++          maxLength: 300
++          default: ""
++        categoria:
++          type: string
++          minLength: 1
++          maxLength: 60
++        precio_unitario:
++          type: number
++          format: double
++          exclusiveMinimum: 0
++          maximum: 99999999
+ 
+     ProductoDisponibilidadUpdate:
+       type: object

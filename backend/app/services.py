@@ -3,11 +3,12 @@
 from uuid import uuid4
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.exceptions import DomainError, NotFoundError
 from app.models import EstadoPedido, Pedido, PedidoItem, Producto, utc_now
-from app.schemas import ErrorDetail, PedidoCreate
+from app.schemas import ErrorDetail, PedidoCreate, ProductoCreate, ProductoUpdate
 
 # Máquina de estados estrictamente secuencial (RF-04)
 TRANSICIONES_VALIDAS: dict[EstadoPedido, EstadoPedido | None] = {
@@ -59,9 +60,12 @@ def listar_productos(
     db: Session,
     categoria: str | None = None,
     disponible: bool | None = None,
+    incluir_inactivos: bool = False,
 ) -> list[Producto]:
     """Lista productos del catálogo con filtros opcionales (RF-01)."""
     stmt = select(Producto).order_by(Producto.id.asc())
+    if not incluir_inactivos:
+        stmt = stmt.where(Producto.activo.is_(True))
     if categoria is not None:
         categoria_limpia = categoria.strip()
         if categoria_limpia:
@@ -71,12 +75,22 @@ def listar_productos(
     return list(db.scalars(stmt).all())
 
 
-def actualizar_disponibilidad_producto(
-    db: Session,
-    producto_id: int,
-    disponible: bool,
-) -> Producto:
-    """Actualiza el estado de disponibilidad de un producto (RF-02)."""
+def _error_producto_duplicado(nombre: str) -> DomainError:
+    return DomainError(
+        code="PRODUCTO_DUPLICADO",
+        message=f"Ya existe un producto llamado '{nombre}'.",
+        details=[ErrorDetail(field="nombre", reason="El nombre debe ser único en el catálogo.")],
+    )
+
+
+def _exigir_nombre_libre(db: Session, nombre: str, excepto_id: int | None = None) -> None:
+    """Compara en Python porque lower() de SQLite no reconoce tildes ni eñes."""
+    for producto_id, existente in db.execute(select(Producto.id, Producto.nombre)):
+        if producto_id != excepto_id and existente.casefold() == nombre.casefold():
+            raise _error_producto_duplicado(nombre)
+
+
+def _obtener_producto(db: Session, producto_id: int) -> Producto:
     producto = db.get(Producto, producto_id)
     if producto is None:
         raise NotFoundError(
@@ -84,9 +98,84 @@ def actualizar_disponibilidad_producto(
             message=f"No existe un producto con id {producto_id}.",
             details=[ErrorDetail(field="id", reason=f"Producto id={producto_id} no encontrado.")],
         )
+    return producto
 
+
+def _guardar_producto(db: Session, producto: Producto) -> Producto:
+    nombre = producto.nombre
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        # Otra solicitud guardó el mismo nombre después de la comprobación previa.
+        db.rollback()
+        raise _error_producto_duplicado(nombre) from exc
+    db.refresh(producto)
+    return producto
+
+
+def crear_producto(db: Session, payload: ProductoCreate) -> Producto:
+    """Registra un producto con nombre único en el catálogo (RF-05 de la ERS)."""
+    _exigir_nombre_libre(db, payload.nombre)
+    producto = Producto(**payload.model_dump())
+    db.add(producto)
+    return _guardar_producto(db, producto)
+
+
+def editar_producto(db: Session, producto_id: int, payload: ProductoUpdate) -> Producto:
+    """Cambia los datos de un producto (RF-06 de la ERS).
+
+    Los pedidos anteriores no cambian: guardan su propia copia del nombre y del precio.
+    """
+    producto = _obtener_producto(db, producto_id)
+    _exigir_nombre_libre(db, payload.nombre, excepto_id=producto_id)
+    for campo, valor in payload.model_dump().items():
+        setattr(producto, campo, valor)
+    return _guardar_producto(db, producto)
+
+
+def _error_producto_con_pedidos(nombre: str) -> DomainError:
+    return DomainError(
+        code="PRODUCTO_CON_PEDIDOS",
+        message=(
+            f"'{nombre}' aparece en pedidos registrados y no se puede eliminar. "
+            "Desactívalo para retirarlo del catálogo sin perder el historial."
+        ),
+    )
+
+
+def eliminar_producto(db: Session, producto_id: int) -> None:
+    """Borra un producto solo si ningún pedido lo usa, para conservar el historial."""
+    producto = _obtener_producto(db, producto_id)
+    nombre = producto.nombre
+    if db.scalar(select(PedidoItem.id).where(PedidoItem.producto_id == producto_id).limit(1)):
+        raise _error_producto_con_pedidos(nombre)
+    db.delete(producto)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        # Un pedido con este producto entró después de la comprobación: la clave foránea lo protege.
+        db.rollback()
+        raise _error_producto_con_pedidos(nombre) from exc
+
+
+def actualizar_disponibilidad_producto(
+    db: Session,
+    producto_id: int,
+    disponible: bool,
+) -> Producto:
+    """Actualiza el estado de disponibilidad de un producto (RF-02)."""
+    producto = _obtener_producto(db, producto_id)
     producto.disponible = disponible
     producto.actualizado_en = utc_now()
+    db.commit()
+    db.refresh(producto)
+    return producto
+
+
+def cambiar_activo_producto(db: Session, producto_id: int, activo: bool) -> Producto:
+    """Retira un producto del catálogo o lo devuelve, sin borrar su historial (RF-07 de la ERS)."""
+    producto = _obtener_producto(db, producto_id)
+    producto.activo = activo
     db.commit()
     db.refresh(producto)
     return producto
@@ -133,7 +222,7 @@ def crear_pedido(db: Session, payload: PedidoCreate) -> Pedido:
             )
             continue
 
-        if not producto.disponible:
+        if not (producto.activo and producto.disponible):
             errores_agotados.append(
                 ErrorDetail(
                     field=f"items[{idx}].producto_id",

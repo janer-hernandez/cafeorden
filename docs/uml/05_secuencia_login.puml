@@ -1,0 +1,56 @@
+@startuml
+skinparam shadowing false
+skinparam defaultFontName Inter
+skinparam defaultFontSize 13
+skinparam dpi 180
+skinparam roundcorner 8
+skinparam ArrowColor #7A3E1D
+skinparam ActorBorderColor #7A3E1D
+skinparam ActorBackgroundColor #F3E6D6
+skinparam DatabaseBackgroundColor #F3E6D6
+skinparam DatabaseBorderColor #7A3E1D
+skinparam ParticipantBackgroundColor #DCEAF7
+skinparam ParticipantBorderColor #1F5F99
+skinparam ClassBackgroundColor #FFFFFF
+skinparam ClassHeaderBackgroundColor #F3E6D6
+skinparam ClassBorderColor #7A3E1D
+skinparam StateBackgroundColor #F3E6D6
+skinparam StateBorderColor #7A3E1D
+skinparam NoteBackgroundColor #FFF9DB
+skinparam NoteBorderColor #B99B2E
+skinparam responseMessageBelowArrow true
+title Secuencia - Inicio de sesión (RF-18)
+hide footbox
+actor "Personal o\nadministrador" as P
+participant LoginWindow as L
+participant SessionService as S
+participant CafeOrdenApiClient as C
+participant "API FastAPI" as A #EEEEEE
+database "Base de\ndatos" as B
+P -> L : escribe usuario y clave
+L -> S : iniciarSesion(usuario, clave)
+S -> S : validar campos no vacíos
+S -> C : iniciarSesion(usuario, clave)
+C -> A : POST /api/v1/auth/login
+A -> B : buscar usuario
+B --> A : hash de la clave, rol y estado
+alt datos correctos y cuenta activa
+A -> B : guardar hash del token (8 horas)
+A --> C : 200 token y rol
+C --> S : Sesion
+S --> L : Sesion
+L --> P : abre MainWindow según el rol
+else usuario o clave incorrectos
+A --> C : 401
+C --> L : ApiException
+L --> P : "Usuario o clave incorrectos"
+else cuenta sin aprobar
+A --> C : 403
+C --> L : ApiException
+L --> P : aviso de cuenta sin acceso
+else cinco intentos fallidos
+A --> C : 429
+C --> L : ApiException
+L --> P : pide esperar antes de reintentar
+end
+@enduml

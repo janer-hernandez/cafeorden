@@ -1,0 +1,54 @@
+@startuml
+skinparam shadowing false
+skinparam defaultFontName Inter
+skinparam defaultFontSize 13
+skinparam dpi 180
+skinparam roundcorner 8
+skinparam ArrowColor #7A3E1D
+skinparam ActorBorderColor #7A3E1D
+skinparam ActorBackgroundColor #F3E6D6
+skinparam DatabaseBackgroundColor #F3E6D6
+skinparam DatabaseBorderColor #7A3E1D
+skinparam ParticipantBackgroundColor #DCEAF7
+skinparam ParticipantBorderColor #1F5F99
+skinparam ClassBackgroundColor #FFFFFF
+skinparam ClassHeaderBackgroundColor #F3E6D6
+skinparam ClassBorderColor #7A3E1D
+skinparam StateBackgroundColor #F3E6D6
+skinparam StateBorderColor #7A3E1D
+skinparam NoteBackgroundColor #FFF9DB
+skinparam NoteBorderColor #B99B2E
+skinparam responseMessageBelowArrow true
+title Componentes - CaféOrden
+package Clientes {
+component "Sitio web\nHTML, CSS, JavaScript\nJaner Hernández" as W #D9F2E1
+node "Escritorio - Java 17 / Swing\nLina Niño" #F7FBFF {
+component "Interfaz (ui)" as UI #DCEAF7
+component "Servicios (service)\nsesión, permisos, validaciones" as SV #DCEAF7
+component "CafeOrdenApiClient" as AC #DCEAF7
+}
+component "App móvil\nKotlin / Android\nJorge Montes" as M #FCE9CF
+}
+node " " as SRV {
+component "Rutas REST /api/v1" as R #EEEEEE
+component "Seguridad\nsesión y roles" as G #EEEEEE
+component "Reglas de negocio" as N #EEEEEE
+component "Acceso a datos\nSQLAlchemy" as D #EEEEEE
+}
+database "PostgreSQL o SQLite" as B
+UI --> SV
+SV --> AC
+W --> R : HTTP + JSON
+AC --> R : HTTP + JSON\n(token Bearer)
+M --> R : HTTP + JSON
+R --> G
+R --> N
+G --> D
+N --> D
+D --> B : SQL
+note right of N
+<b>Servidor - Python / FastAPI</b>
+Adrián Polanco
+end note
+note bottom of B : Ningún cliente se conecta\ndirectamente a la base de datos.
+@enduml

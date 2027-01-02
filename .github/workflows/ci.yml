@@ -40,7 +40,7 @@ jobs:
       - name: Validar contrato OpenAPI 3.1
         working-directory: .
         run: |
-          python -c "import yaml, pathlib; data = yaml.safe_load(pathlib.Path('docs/openapi.yaml').read_text(encoding='utf-8')); assert data['openapi'] == '3.1.0'; assert len(data['paths']) == 4; print('OpenAPI 3.1 OK')"
+          python -c "import yaml, pathlib; data = yaml.safe_load(pathlib.Path('docs/openapi.yaml').read_text(encoding='utf-8')); assert data['openapi'] == '3.1.0'; assert len(data['paths']) == 11; print('OpenAPI 3.1 OK')"
 
       - name: Análisis estático PEP 8 (ruff check)
         run: ruff check .
