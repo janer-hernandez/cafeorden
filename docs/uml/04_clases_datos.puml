@@ -1,0 +1,67 @@
+@startuml
+skinparam shadowing false
+skinparam defaultFontName Inter
+skinparam defaultFontSize 13
+skinparam dpi 180
+skinparam roundcorner 8
+skinparam ArrowColor #7A3E1D
+skinparam ActorBorderColor #7A3E1D
+skinparam ActorBackgroundColor #F3E6D6
+skinparam DatabaseBackgroundColor #F3E6D6
+skinparam DatabaseBorderColor #7A3E1D
+skinparam ParticipantBackgroundColor #DCEAF7
+skinparam ParticipantBorderColor #1F5F99
+skinparam ClassBackgroundColor #FFFFFF
+skinparam ClassHeaderBackgroundColor #F3E6D6
+skinparam ClassBorderColor #7A3E1D
+skinparam StateBackgroundColor #F3E6D6
+skinparam StateBorderColor #7A3E1D
+skinparam NoteBackgroundColor #FFF9DB
+skinparam NoteBorderColor #B99B2E
+skinparam responseMessageBelowArrow true
+title Clases de datos - Servidor
+hide circle
+hide methods
+skinparam nodesep 90
+class Usuario {
+id : int
+nombre : str
+clave_hash : str
+rol : str
+activo : bool
+}
+class Sesion {
+token_hash : str
+usuario_id : int
+expira_en : int
+}
+class Producto {
+id : int
+nombre : str
+descripcion : str
+categoria : str
+precio_unitario : float
+disponible : bool
+activo : bool
+}
+class PedidoItem {
+id : int
+pedido_id : int
+producto_id : int
+producto_nombre : str
+precio_unitario : float
+cantidad : int
+subtotal : float
+}
+class Pedido {
+id : int
+codigo : str
+cliente_nombre : str
+notas : str
+estado : str
+total : float
+}
+Usuario "1" -- "0..*" Sesion
+Pedido "1" *-- "1..*" PedidoItem
+Producto "1" -- "0..*" PedidoItem
+@enduml

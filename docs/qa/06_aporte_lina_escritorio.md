@@ -62,7 +62,7 @@ Para las secciones 8 y 9 de la ERS:
 | RF-16 | Escritorio / API | El personal operativo avanza el estado según el flujo | Recorrido 14 | Aprobado |
 | RF-18 | Escritorio / API | Sin iniciar sesión no se accede al escritorio ni a sus operaciones | Recorrido 1 a 4, 15 y 16 | Aprobado |
 
-UML para compartir: los seis diagramas originales y [`03_clases_escritorio_java.png`](../03_clases_escritorio_java.png), que refleja el código actual. El de componentes (`02`) aún muestra Python.
+UML para compartir: los ocho diagramas de [`docs/uml`](../uml/README.md) y el detalle completo de clases en [`03_clases_escritorio_java.png`](../03_clases_escritorio_java.png). Las capturas en Windows están en [`evidencias_windows`](evidencias_windows/README.md).
 
 ## 2. Recorrido de prueba
 

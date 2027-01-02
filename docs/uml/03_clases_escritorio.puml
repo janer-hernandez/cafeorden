@@ -1,0 +1,97 @@
+@startuml
+skinparam shadowing false
+skinparam defaultFontName Inter
+skinparam defaultFontSize 13
+skinparam dpi 180
+skinparam roundcorner 8
+skinparam ArrowColor #7A3E1D
+skinparam ActorBorderColor #7A3E1D
+skinparam ActorBackgroundColor #F3E6D6
+skinparam DatabaseBackgroundColor #F3E6D6
+skinparam DatabaseBorderColor #7A3E1D
+skinparam ParticipantBackgroundColor #DCEAF7
+skinparam ParticipantBorderColor #1F5F99
+skinparam ClassBackgroundColor #FFFFFF
+skinparam ClassHeaderBackgroundColor #F3E6D6
+skinparam ClassBorderColor #7A3E1D
+skinparam StateBackgroundColor #F3E6D6
+skinparam StateBorderColor #7A3E1D
+skinparam NoteBackgroundColor #FFF9DB
+skinparam NoteBorderColor #B99B2E
+skinparam responseMessageBelowArrow true
+title Clases principales - Escritorio (Java / Swing)
+hide empty members
+hide circle
+skinparam classAttributeIconSize 0
+package ui {
+class LoginWindow {
+-entrar()
+}
+class MainWindow {
+-configurarPestanas(sesion)
+}
+class ProductosPanel {
+-registrarProducto()
+-editarProducto(producto)
+-cambiarActivo(producto)
+-eliminarProducto(producto)
+-alternarDisponibilidadSeleccionado()
+}
+class UsuariosPanel {
+-crear()
+}
+class PedidosPanel {
++refrescarAsync(silencioso)
+-avanzarSeleccionado()
+}
+abstract class "FormularioDialog<T>" as F
+class ProductoDialog
+class RegistroDialog
+class DetallePedidoDialog
+}
+package service {
+class SessionService {
++iniciarSesion(usuario, clave) : Sesion
++registrar(usuario, clave, repeticion)
++crearUsuario(usuario, clave, repeticion, rol) : Usuario
++cerrarSesion()
+}
+class PermissionPolicy {
++{static} puedeGestionarProductos(rol)
++{static} puedeGestionarPedidos(rol)
++{static} puedeGestionarUsuarios(rol)
+}
+class EstadoPedidoService {
++obtenerSiguienteEstado(actual)
++validarTransicion(actual, destino)
+}
+class ProductoValidator
+class CredencialesValidator
+class CafeOrdenApiClient {
++crearProducto(datos) : Producto
++editarProducto(id, datos) : Producto
++listarPedidos(estado) : List<Pedido>
++actualizarEstadoPedido(id, actual, nuevo) : Pedido
+}
+}
+LoginWindow --> SessionService
+LoginWindow ..> MainWindow : abre
+LoginWindow ..> RegistroDialog
+MainWindow ..> PermissionPolicy
+MainWindow *-- ProductosPanel
+MainWindow *-- UsuariosPanel
+MainWindow *-- PedidosPanel
+ProductosPanel ..> ProductoDialog
+UsuariosPanel ..> RegistroDialog
+PedidosPanel ..> DetallePedidoDialog
+F <|-- ProductoDialog
+F <|-- RegistroDialog
+ProductoDialog ..> ProductoValidator
+RegistroDialog --> SessionService
+PedidosPanel --> EstadoPedidoService
+ProductosPanel --> CafeOrdenApiClient
+PedidosPanel --> CafeOrdenApiClient
+UsuariosPanel --> CafeOrdenApiClient
+SessionService --> CafeOrdenApiClient
+SessionService ..> CredencialesValidator
+@enduml
